@@ -1,5 +1,5 @@
 import XCTest
-@testable import DadGarageCore
+@testable import DadsGarage
 
 final class CoreTests: XCTestCase {
     func testRPMParsingWithFragmentedWhitespace() throws {

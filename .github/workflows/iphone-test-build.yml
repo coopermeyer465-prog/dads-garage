@@ -1,0 +1,35 @@
+name: iPhone test build
+on:
+  push:
+    branches: [codex/iphone-test-build]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify Swift core
+        run: swift run verify-core
+      - name: Build for iPhone
+        run: |
+          xcodebuild -version
+          xcodebuild -project DadsGarage.xcodeproj -scheme DadsGarage \
+            -configuration Debug -destination 'generic/platform=iOS' \
+            -derivedDataPath "$RUNNER_TEMP/dadgarage-build" \
+            CODE_SIGNING_ALLOWED=NO build
+      - name: Package IPA
+        run: |
+          mkdir -p Payload
+          ditto "$RUNNER_TEMP/dadgarage-build/Build/Products/Debug-iphoneos/DadsGarage.app" Payload/DadsGarage.app
+          ditto -c -k --keepParent Payload DadsGarage.ipa
+          unzip -tq DadsGarage.ipa
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DadsGarage-iPhone-test
+          path: DadsGarage.ipa
+          if-no-files-found: error
+          retention-days: 3
