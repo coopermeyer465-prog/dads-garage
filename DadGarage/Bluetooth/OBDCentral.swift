@@ -1,7 +1,7 @@
 import CoreBluetooth
 import Foundation
 
-@MainActor final class OBDCentral: NSObject, VehicleDataProviding, CBCentralManagerDelegate, CBPeripheralDelegate {
+@MainActor final class OBDCentral: NSObject, VehicleDataProviding, @preconcurrency CBCentralManagerDelegate, @preconcurrency CBPeripheralDelegate {
     enum State: String { case idle = "Not connected", scanning = "Searching", connecting = "Connecting", initializing = "Initializing", connected = "Connected", failed = "Needs attention" }
     private(set) var latest = VehicleSnapshot(isSimulated: false)
     private(set) var state: State = .idle
@@ -17,7 +17,7 @@ import Foundation
 
     override init() {
         super.init()
-        central = CBCentralManager(delegate: self, queue: nil, options: [CBCentralManagerOptionRestoreIdentifierKey: "DadGarage.OBD.Central"])
+        central = CBCentralManager(delegate: self, queue: .main, options: [CBCentralManagerOptionRestoreIdentifierKey: "DadGarage.OBD.Central"])
     }
     func start() async { scan() }
     func stop() async { if let peripheral { central.cancelPeripheralConnection(peripheral) }; state = .idle }
