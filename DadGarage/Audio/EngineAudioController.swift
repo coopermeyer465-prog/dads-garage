@@ -1,7 +1,8 @@
 import AVFoundation
 import Foundation
+import os
 
-struct EngineProfile: Identifiable, Hashable {
+struct EngineProfile: Identifiable, Hashable, Sendable {
     var id: String { name }; var name: String; var cylinders: Int; var firingOrder: [Int]; var harmonicMix: [Double]; var pitchScale: Double
     static let twoUZFE = EngineProfile(name: "2UZ-FE V8", cylinders: 8, firingOrder: [1, 8, 4, 3, 6, 5, 7, 2], harmonicMix: [1, 0.38, 0.2, 0.11], pitchScale: 1)
     static let arcade = EngineProfile(name: "Arcade Car", cylinders: 6, firingOrder: [1, 4, 2, 5, 3, 6], harmonicMix: [1, 0.65, 0.32], pitchScale: 1.4)
@@ -13,40 +14,80 @@ struct EngineProfile: Identifiable, Hashable {
         EngineProfile(name: "Lawnmower", cylinders: 1, firingOrder: [1], harmonicMix: [1, 0.55, 0.25], pitchScale: 0.8)]
 }
 
+private struct EngineRenderSettings: Sendable {
+    var rpm = 0.0
+    var load = 0.0
+    var profile = EngineProfile.twoUZFE
+}
+
 @MainActor final class EngineAudioController {
     static let builtInSoundNames = ["Cartoon Feet", "Cartoon Whoosh", "Tire Squeal", "Tiny Race Car", "Goofy Startup", "Comical Shutdown", "Retro Arcade", "Turbo Whistle", "Gear Change"]
     private let engine = AVAudioEngine(); private let source: AVAudioSourceNode
     private let previewPlayer = AVAudioPlayerNode()
     private var importedPlayer: AVAudioPlayer?
     private var eventIsPlaying = false
-    private var phase = 0.0; private var smoothedRPM = 0.0; private var targetRPM = 0.0; private var targetLoad = 0.0; private var profile = EngineProfile.twoUZFE
+    private let renderSettings = OSAllocatedUnfairLock(initialState: EngineRenderSettings())
+
     init() {
-        var render: AVAudioSourceNode!
-        render = AVAudioSourceNode { [weak self] _, _, frameCount, audioBufferList -> OSStatus in
-            guard let self else { return noErr }
-            let buffers = UnsafeMutableAudioBufferListPointer(audioBufferList)
-            let sampleRate = 48_000.0
-            self.smoothedRPM += (self.targetRPM - self.smoothedRPM) * 0.008
-            // Four-stroke: each cylinder fires once per two crank revolutions.
-            let firingHz = max(0, self.smoothedRPM / 60 * Double(self.profile.cylinders) / 2) * self.profile.pitchScale
-            for frame in 0..<Int(frameCount) {
-                self.phase += 2 * .pi * firingHz / sampleRate
-                let envelope = min(0.32, max(0, self.targetLoad / 100 * 0.24 + 0.035))
-                let sample = self.profile.harmonicMix.enumerated().reduce(0.0) { $0 + sin(self.phase * Double($1.offset + 1)) * $1.element } * envelope
-                for buffer in buffers { buffer.mData?.assumingMemoryBound(to: Float.self)[frame] = Float(tanh(sample)) }
-            }
-            return noErr
-        }
-        source = render
         let format = AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 2)!
+        source = Self.makeRenderSource(format: format, settings: renderSettings)
         engine.attach(source); engine.connect(source, to: engine.mainMixerNode, format: format)
         engine.attach(previewPlayer); engine.connect(previewPlayer, to: engine.mainMixerNode, format: format)
         try? AVAudioSession.sharedInstance().setCategory(.ambient, mode: .default, options: [.mixWithOthers, .allowBluetoothA2DP, .duckOthers])
         try? AVAudioSession.sharedInstance().setActive(true)
         try? engine.start()
     }
-    func update(rpm: Double, load: Double, profile: EngineProfile) { targetRPM = rpm; targetLoad = load; self.profile = profile }
-    func silence() { targetRPM = 0; targetLoad = 0 }
+
+    private nonisolated static func makeRenderSource(
+        format: AVAudioFormat,
+        settings: OSAllocatedUnfairLock<EngineRenderSettings>
+    ) -> AVAudioSourceNode {
+        let sampleRate = format.sampleRate
+        var current = EngineRenderSettings()
+        var phase = 0.0
+        var smoothedRPM = 0.0
+        return AVAudioSourceNode(format: format) { isSilence, _, frameCount, audioBufferList in
+            // Keep the previous settings when an update is in progress on the main actor.
+            if let latest = settings.withLockIfAvailable({ $0 }) {
+                current = latest
+            }
+
+            let buffers = UnsafeMutableAudioBufferListPointer(audioBufferList)
+            let silent = current.rpm <= 0
+            isSilence.pointee = ObjCBool(silent)
+            smoothedRPM += (current.rpm - smoothedRPM) * 0.008
+            // Each cylinder in a four-stroke engine fires once per two crank revolutions.
+            let firingHz = smoothedRPM / 60 * Double(current.profile.cylinders) / 2 * current.profile.pitchScale
+            let phaseIncrement = 2 * Double.pi * firingHz / sampleRate
+            let envelope = min(0.32, max(0, current.load / 100 * 0.24 + 0.035))
+
+            for frame in 0..<Int(frameCount) {
+                var sample: Float = 0
+                if !silent {
+                    phase += phaseIncrement
+                    let harmonic = current.profile.harmonicMix.enumerated().reduce(0.0) { sum, partial in
+                        sum + sin(phase * Double(partial.offset + 1)) * partial.element
+                    }
+                    sample = Float(tanh(harmonic * envelope))
+                }
+                for buffer in buffers {
+                    buffer.mData?.assumingMemoryBound(to: Float.self)[frame] = sample
+                }
+            }
+            return noErr
+        }
+    }
+
+    func update(rpm: Double, load: Double, profile: EngineProfile) {
+        renderSettings.withLock { $0 = EngineRenderSettings(rpm: rpm, load: load, profile: profile) }
+    }
+
+    func silence() {
+        renderSettings.withLock {
+            $0.rpm = 0
+            $0.load = 0
+        }
+    }
     var outputName: String { AVAudioSession.sharedInstance().currentRoute.outputs.first?.portName ?? "iPhone" }
 
     func preview(soundName: String, importedURL: URL?, volume: Double, pitchSemitones: Double) {
