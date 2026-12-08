@@ -18,27 +18,38 @@ public struct EventRule: Identifiable, Codable, Sendable {
 
 public struct EventDetector: Sendable {
     private var previous: VehicleSnapshot?
-    private var lastFired: [VehicleEvent: Date] = [:]
+    private var lastFired: [UUID: Date] = [:]
+    private var idleBeganAt: Date?
     public init() {}
-    public mutating func detect(current: VehicleSnapshot, rules: [EventRule], now: Date = .now, parkedOrSimulation: Bool) -> [VehicleEvent] {
+    public mutating func reset() { previous = nil; lastFired.removeAll(); idleBeganAt = nil }
+    public mutating func detect(current: VehicleSnapshot, rules: [EventRule], now: Date = .now, parkedOrSimulation: Bool) -> [EventRule] {
         defer { previous = current }
-        guard parkedOrSimulation, now.timeIntervalSince(current.timestamp) <= 3, let old = previous else { return [] }
+        guard parkedOrSimulation, now.timeIntervalSince(current.timestamp) <= 3, let old = previous else {
+            idleBeganAt = nil
+            return []
+        }
         let rpm = current.readings[.rpm]?.value ?? 0, oldRPM = old.readings[.rpm]?.value ?? 0
         let speed = current.readings[.speed]?.value ?? 0, oldSpeed = old.readings[.speed]?.value ?? 0
         let throttle = current.readings[.throttlePosition]?.value ?? 0, oldThrottle = old.readings[.throttlePosition]?.value ?? 0
+        let interval = max(0.05, current.timestamp.timeIntervalSince(old.timestamp))
+        let rpmRate = (rpm - oldRPM) / interval
+        let speedRate = (speed - oldSpeed) / interval
+        let throttleRate = abs(throttle - oldThrottle) / interval
+        let isIdling = current.engineRunning && speed < 1 && rpm > 0 && rpm < 1_200
+        if isIdling { idleBeganAt = idleBeganAt ?? now } else { idleBeganAt = nil }
         return rules.compactMap { rule in
-            guard rule.enabled, now.timeIntervalSince(lastFired[rule.event] ?? .distantPast) >= rule.cooldown else { return nil }
+            guard rule.enabled, now.timeIntervalSince(lastFired[rule.id] ?? .distantPast) >= rule.cooldown else { return nil }
             let fires: Bool = switch rule.event {
             case .engineStarted: !old.engineRunning && current.engineRunning
             case .engineStopped: old.engineRunning && !current.engineRunning
-            case .revving: rpm - oldRPM >= rule.threshold
-            case .acceleration: speed - oldSpeed >= rule.threshold
-            case .deceleration: oldSpeed - speed >= rule.threshold
+            case .revving: rpmRate >= rule.threshold
+            case .acceleration: speedRate >= rule.threshold
+            case .deceleration: -speedRate >= rule.threshold
             case .speedCrossing: oldSpeed < rule.threshold && speed >= rule.threshold
-            case .throttleChange: abs(throttle - oldThrottle) >= rule.threshold
-            case .extendedIdle: current.engineRunning && speed < 1 && rpm < max(rule.threshold, 1200)
+            case .throttleChange: throttleRate >= rule.threshold
+            case .extendedIdle: idleBeganAt.map { now.timeIntervalSince($0) >= rule.threshold } ?? false
             }
-            if fires { lastFired[rule.event] = now; return rule.event }
+            if fires { lastFired[rule.id] = now; return rule }
             return nil
         }
     }

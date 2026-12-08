@@ -11,28 +11,53 @@ import Observation
     var selectedTab = 0
     var selectedEngineProfile = EngineProfile.twoUZFE
     var importedSounds: [ImportedSound] = ImportedSound.loadAll()
+    var lastAutomaticEvent: VehicleEvent?
+    var lastAutomaticEventAt: Date?
     var eventRules = [
-        EventRule(event: .engineStarted, threshold: 1), EventRule(event: .revving, threshold: 700, cooldown: 3),
-        EventRule(event: .speedCrossing, threshold: 25, cooldown: 10), EventRule(event: .engineStopped, threshold: 1)
+        EventRule(event: .engineStarted, threshold: 1, assignedSound: "Goofy Startup"),
+        EventRule(event: .engineStopped, threshold: 1, assignedSound: "Comical Shutdown"),
+        EventRule(event: .revving, threshold: 1_200, cooldown: 3, assignedSound: "Tiny Race Car"),
+        EventRule(event: .acceleration, threshold: 8, cooldown: 4, assignedSound: "Cartoon Whoosh"),
+        EventRule(event: .deceleration, threshold: 12, cooldown: 6, assignedSound: "Tire Squeal"),
+        EventRule(event: .speedCrossing, threshold: 40, cooldown: 15, assignedSound: "Turbo Whistle"),
+        EventRule(event: .throttleChange, threshold: 40, cooldown: 3, assignedSound: "Gear Change"),
+        EventRule(event: .extendedIdle, threshold: 20, cooldown: 30, assignedSound: "Cartoon Feet")
     ]
     let simulation = SimulatedVehicleProvider()
     let bluetooth = OBDCentral()
     let audio = EngineAudioController()
     private var refreshTask: Task<Void, Never>?
+    private var eventDetector = EventDetector()
+    private var previousDemoMode = true
 
     init() {
         refreshTask = Task { [weak self] in
             await self?.simulation.start()
             while !Task.isCancelled {
                 guard let self else { return }
+                if self.demoMode != self.previousDemoMode {
+                    self.eventDetector.reset()
+                    self.previousDemoMode = self.demoMode
+                }
                 let next = self.demoMode ? self.simulation.latest : self.bluetooth.latest
                 self.snapshot = next
                 for reading in next.readings.values {
                     self.history[reading.id, default: []].append(reading)
                     if self.history[reading.id]!.count > 180 { self.history[reading.id]!.removeFirst() }
                 }
-                if !self.masterMute && (self.demoMode || self.isParked) { self.audio.update(rpm: next.readings[.rpm]?.value ?? 0, load: next.readings[.engineLoad]?.value ?? 0, profile: self.selectedEngineProfile) }
-                else { self.audio.silence() }
+                let audioAllowed = !self.masterMute && (self.demoMode || self.isParked)
+                if audioAllowed {
+                    self.audio.update(rpm: next.readings[.rpm]?.value ?? 0, load: next.readings[.engineLoad]?.value ?? 0, profile: self.selectedEngineProfile)
+                    let triggered = self.eventDetector.detect(current: next, rules: self.eventRules, parkedOrSimulation: true)
+                    if let rule = triggered.first {
+                        self.playAutomatically(rule)
+                        self.lastAutomaticEvent = rule.event
+                        self.lastAutomaticEventAt = .now
+                    }
+                } else {
+                    self.eventDetector.reset()
+                    self.audio.silence()
+                }
                 try? await Task.sleep(for: .milliseconds(100))
             }
         }
@@ -54,6 +79,11 @@ import Observation
     func preview(_ rule: EventRule) {
         let imported = importedSounds.first(where: { $0.name == rule.assignedSound })?.url
         audio.preview(soundName: rule.assignedSound, importedURL: imported, volume: rule.volume, pitchSemitones: rule.pitch)
+    }
+
+    private func playAutomatically(_ rule: EventRule) {
+        let imported = importedSounds.first(where: { $0.name == rule.assignedSound })?.url
+        audio.playEvent(soundName: rule.assignedSound, importedURL: imported, volume: rule.volume, pitchSemitones: rule.pitch)
     }
 }
 

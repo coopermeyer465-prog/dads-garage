@@ -30,7 +30,7 @@ A native iOS 17+ read-only OBD-II dashboard and virtual engine lab, built as a b
 
 - Full iOS build/test: this development Mac currently has Command Line Tools but not full Xcode
 - Physical Veepeak/Tundra connection and characteristic validation
-- Automatic event detector-to-audio playback wiring; assignment, import, editing, and manual Preview are present
+- Automatic playback is wired for engine start/stop, RPM rise, acceleration, hard deceleration, speed crossings, throttle changes, and extended idle
 - Real FFT frequency spectrum, recorded trip playback UI, SwiftData vehicle/trip persistence, VIN/readiness UI, and production adaptive polling loop
 - Verified Toyota-enhanced request addresses for transmission data or live per-cylinder misfire counters
 
@@ -150,7 +150,7 @@ It checks RPM parsing, supported-PID bitmaps, DTC decoding, physics, and stale-d
 3. Validate Veepeak BLE service/characteristic discovery and save the actual GATT layout without assuming UUIDs.
 4. Capture ELM initialization and `0100`, `0120`, and `0140` responses from the 2001–2002 2UZ-FE truck.
 5. Wire the verified response stream into adaptive polling and the shared live snapshot.
-6. Connect detected events to assigned sounds while preserving parked/simulation and stale-data gates.
+6. Tune default event thresholds using recorded simulation and parked hardware sessions; confirm false-positive resistance.
 7. Add SwiftData vehicle profiles/trips, playback, CSV share sheet, VIN/readiness decoding, and a real FFT display.
 8. Add only documented Toyota-enhanced read-only requests and validate each against a trusted scan tool.
 
@@ -168,7 +168,7 @@ It checks RPM parsing, supported-PID bitmaps, DTC decoding, physics, and stale-d
 - Full iOS compilation and native XCTest remain unverified until full Xcode is installed and selected.
 - The manufacturer confirms BLE operation but does not publish service/characteristic UUIDs. The app intentionally discovers and validates characteristics rather than hard-coding unverified community UUIDs.
 - BLE background mode and restoration permit event-driven reconnect behavior, not unlimited polling or guaranteed automatic launch. iOS may suspend or terminate the app.
-- Per-event imported/built-in assignment and Preview are implemented, but automatic event-to-audio playback is not yet connected.
+- Automatic event playback is implemented but still requires an iPhone audio test and threshold tuning. It preempts overlapping effects, honors cooldowns, and is disabled when muted, moving outside simulation, stale, or disconnected.
 
 ## Research basis
 

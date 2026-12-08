@@ -18,6 +18,7 @@ struct EngineProfile: Identifiable, Hashable {
     private let engine = AVAudioEngine(); private let source: AVAudioSourceNode
     private let previewPlayer = AVAudioPlayerNode()
     private var importedPlayer: AVAudioPlayer?
+    private var eventIsPlaying = false
     private var phase = 0.0; private var smoothedRPM = 0.0; private var targetRPM = 0.0; private var targetLoad = 0.0; private var profile = EngineProfile.twoUZFE
     init() {
         var render: AVAudioSourceNode!
@@ -49,10 +50,22 @@ struct EngineProfile: Identifiable, Hashable {
     var outputName: String { AVAudioSession.sharedInstance().currentRoute.outputs.first?.portName ?? "iPhone" }
 
     func preview(soundName: String, importedURL: URL?, volume: Double, pitchSemitones: Double) {
+        play(soundName: soundName, importedURL: importedURL, volume: volume, pitchSemitones: pitchSemitones, automatic: false)
+    }
+
+    func playEvent(soundName: String, importedURL: URL?, volume: Double, pitchSemitones: Double) {
+        guard !eventIsPlaying else { return }
+        eventIsPlaying = true
+        play(soundName: soundName, importedURL: importedURL, volume: volume, pitchSemitones: pitchSemitones, automatic: true)
+    }
+
+    private func play(soundName: String, importedURL: URL?, volume: Double, pitchSemitones: Double, automatic: Bool) {
         previewPlayer.stop(); importedPlayer?.stop()
         if let importedURL, let player = try? AVAudioPlayer(contentsOf: importedURL) {
             importedPlayer = player; player.volume = Float(min(max(volume, 0), 1)); player.enableRate = true
-            player.rate = Float(pow(2, pitchSemitones / 12)).clamped(to: 0.5...2); player.play(); return
+            player.rate = Float(pow(2, pitchSemitones / 12)).clamped(to: 0.5...2); player.play()
+            if automatic { Task { try? await Task.sleep(for: .seconds(min(player.duration / Double(player.rate), 4))); self.eventIsPlaying = false } }
+            return
         }
         let sampleRate = 48_000.0, duration = 0.55
         guard let format = AVAudioFormat(standardFormatWithSampleRate: sampleRate, channels: 2),
@@ -68,6 +81,7 @@ struct EngineProfile: Identifiable, Hashable {
             }
         }
         previewPlayer.scheduleBuffer(buffer, at: nil); previewPlayer.play()
+        if automatic { Task { try? await Task.sleep(for: .seconds(duration)); self.eventIsPlaying = false } }
     }
 }
 

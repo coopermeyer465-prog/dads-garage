@@ -18,5 +18,13 @@ final class CoreTests: XCTestCase {
         let stale = VehicleSnapshot(engineRunning: true, isSimulated: true, timestamp: .now.addingTimeInterval(-5))
         XCTAssertTrue(detector.detect(current: stale, rules: rules, parkedOrSimulation: true).isEmpty)
     }
+    func testHardDecelerationUsesRateAndReturnsMatchingRule() {
+        var detector = EventDetector(); let rule = EventRule(event: .deceleration, threshold: 10)
+        let start = Date()
+        let old = VehicleSnapshot(readings: [.speed: .init(id: .speed, value: 60, unit: "km/h", timestamp: start, quality: .simulated, source: "test", updateHz: 10)], engineRunning: true, isSimulated: true, timestamp: start)
+        let current = VehicleSnapshot(readings: [.speed: .init(id: .speed, value: 54, unit: "km/h", timestamp: start.addingTimeInterval(0.5), quality: .simulated, source: "test", updateHz: 10)], engineRunning: true, isSimulated: true, timestamp: start.addingTimeInterval(0.5))
+        _ = detector.detect(current: old, rules: [rule], now: start, parkedOrSimulation: true)
+        XCTAssertEqual(detector.detect(current: current, rules: [rule], now: start.addingTimeInterval(0.5), parkedOrSimulation: true).first?.id, rule.id)
+    }
 }
 
