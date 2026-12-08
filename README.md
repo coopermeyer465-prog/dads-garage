@@ -18,7 +18,7 @@ A native iOS 17+ read-only OBD-II dashboard and virtual engine lab, built as a b
 - Full demo provider with engine, RPM, speed, throttle, temperature, voltage, load, and MIL controls
 - Sensor explorer with value, unit, source, quality, update rate, and history graph
 - Standard PID parsing/discovery, response validation, DTC decoding, and stale-data safety
-- CoreBluetooth discovery, remembered adapter, reconnection, state restoration, fragmented-response accumulation, timeouts, and an ELM327 command queue (not tested with the physical Veepeak yet)
+- CoreBluetooth adapter discovery, remembered adapter, reconnection, ELM327 setup, and live polling of advertised standard OBD-II parameters
 - Four-stroke AVAudioEngine synthesizer with smooth RPM/load control and configurable virtual engine profiles
 - Editable per-event sound assignments with threshold, volume, cooldown, pitch, enable, and preview controls
 - Personal WAV, MP3, M4A, and AIFF import copied into the app's local sound library
@@ -31,7 +31,7 @@ A native iOS 17+ read-only OBD-II dashboard and virtual engine lab, built as a b
 - Full iOS build/test: this development Mac currently has Command Line Tools but not full Xcode
 - Physical Veepeak/Tundra connection and characteristic validation
 - Automatic playback is wired for engine start/stop, RPM rise, acceleration, hard deceleration, speed crossings, throttle changes, and extended idle
-- Real FFT frequency spectrum, recorded trip playback UI, SwiftData vehicle/trip persistence, VIN/readiness UI, and production adaptive polling loop
+- Real FFT frequency spectrum, recorded trip playback UI, SwiftData vehicle/trip persistence, VIN/readiness UI, and physical polling validation
 - Verified Toyota-enhanced request addresses for transmission data or live per-cylinder misfire counters
 
 ## Safety and truthfulness
@@ -39,6 +39,14 @@ A native iOS 17+ read-only OBD-II dashboard and virtual engine lab, built as a b
 The transport only sends ELM setup commands and documented read-only OBD requests. There is no code clearing, actuator control, ECU programming, raw CAN injection, or vehicle-setting change. Entertainment audio is gated to parked or simulation mode. A disconnected or stale stream cannot trigger effects.
 
 The app labels data as measured, calculated, estimated, simulated, or unavailable. It discovers supported Mode 01 PIDs before polling. Toyota enhanced parameters are not sent unless a documented, model-year-correct command is added to an allow-list and the ECU confirms support. Transmission temperature and live per-cylinder misfire counters are therefore not claimed today; standard DTCs P0300–P0308 can still be reported when the ECU stores them.
+
+## Live sensor coverage
+
+With the vehicle parked and ignition on, open **Garage** and turn off **Demo mode**. The app looks for a compatible BLE ELM327-style adapter. Open **Dashboard → Browse supported OBD-II parameters** to see the vehicle’s list.
+
+The app follows the standard Mode 01 support pages reported by the vehicle and polls each advertised data PID. Known PIDs show a value and unit. Pages and data reported by multiple controllers are combined, and raw replies are available in the sensor details. A parameter with no current reply stays listed with its availability status.
+
+This covers the standard J1979 Mode 01 interface. Manufacturer-specific modules, proprietary signals, and OBDonUDS-only vehicles need separate support.
 
 ## Tundra coverage notes
 
@@ -149,7 +157,7 @@ It checks RPM parsing, supported-PID bitmaps, DTC decoding, physics, and stale-d
 2. Confirm demo dashboard, sound import, per-event Preview, route picker, and virtual engine bench on a physical iPhone.
 3. Validate Veepeak BLE service/characteristic discovery and save the actual GATT layout without assuming UUIDs.
 4. Capture ELM initialization and `0100`, `0120`, and `0140` responses from the 2001–2002 2UZ-FE truck.
-5. Wire the verified response stream into adaptive polling and the shared live snapshot.
+5. Validate discovery and live polling against the physical adapter and compare the displayed readings with a trusted scan tool.
 6. Tune default event thresholds using recorded simulation and parked hardware sessions; confirm false-positive resistance.
 7. Add SwiftData vehicle profiles/trips, playback, CSV share sheet, VIN/readiness decoding, and a real FFT display.
 8. Add only documented Toyota-enhanced read-only requests and validate each against a trusted scan tool.
@@ -167,7 +175,7 @@ It checks RPM parsing, supported-PID bitmaps, DTC decoding, physics, and stale-d
 
 - Full iOS compilation and native XCTest remain unverified until full Xcode is installed and selected.
 - The manufacturer confirms BLE operation but does not publish service/characteristic UUIDs. The app intentionally discovers and validates characteristics rather than hard-coding unverified community UUIDs.
-- BLE background mode and restoration permit event-driven reconnect behavior, not unlimited polling or guaranteed automatic launch. iOS may suspend or terminate the app.
+- Check the vehicle with the app in the foreground. iOS can suspend live polling in the background.
 - Automatic event playback is implemented but still requires an iPhone audio test and threshold tuning. It preempts overlapping effects, honors cooldowns, and is disabled when muted, moving outside simulation, stale, or disconnected.
 
 ## Research basis

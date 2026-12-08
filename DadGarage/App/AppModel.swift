@@ -3,6 +3,7 @@ import Observation
 
 @MainActor @Observable final class AppModel {
     var snapshot = VehicleSnapshot(isSimulated: true)
+    private(set) var connectionState: OBDCentral.State = .idle
     var history: [SensorID: [SensorReading]] = [:]
     var demoMode = true
     var darkMode = true
@@ -37,15 +38,29 @@ import Observation
                 guard let self else { return }
                 if self.demoMode != self.previousDemoMode {
                     self.eventDetector.reset()
+                    self.history.removeAll()
                     self.previousDemoMode = self.demoMode
+                    if self.demoMode {
+                        await self.bluetooth.stop()
+                    } else {
+                        await self.bluetooth.start()
+                    }
                 }
                 let next = self.demoMode ? self.simulation.latest : self.bluetooth.latest
-                self.snapshot = next
-                for reading in next.readings.values {
+                let state = self.bluetooth.state
+                if self.connectionState != state {
+                    if !self.demoMode && state != .connected { self.history.removeAll() }
+                    self.connectionState = state
+                }
+                if self.snapshot != next { self.snapshot = next }
+                for reading in next.readings.values where self.history[reading.id]?.last?.timestamp != reading.timestamp {
                     self.history[reading.id, default: []].append(reading)
                     if self.history[reading.id]!.count > 180 { self.history[reading.id]!.removeFirst() }
                 }
-                let audioAllowed = !self.masterMute && (self.demoMode || self.isParked)
+                let rpm = next.readings[.rpm]
+                let speed = next.readings[.speed]
+                let parked = self.isParked && state == .connected && speed?.isFresh() == true && speed?.value == 0
+                let audioAllowed = !self.masterMute && (self.demoMode || (parked && rpm?.isFresh() == true))
                 if audioAllowed {
                     self.audio.update(rpm: next.readings[.rpm]?.value ?? 0, load: next.readings[.engineLoad]?.value ?? 0, profile: self.selectedEngineProfile)
                     let triggered = self.eventDetector.detect(current: next, rules: self.eventRules, parkedOrSimulation: true)

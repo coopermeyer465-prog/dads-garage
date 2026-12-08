@@ -29,13 +29,16 @@ struct DashboardView: View {
         ScrollView {
             VStack(spacing: 16) {
                 if model.snapshot.isSimulated { Label("SIMULATION — no vehicle data", systemImage: "testtube.2").font(.caption.bold()).foregroundStyle(.purple).padding(8).frame(maxWidth: .infinity).background(.purple.opacity(0.12), in: RoundedRectangle(cornerRadius: 10)) }
+                if !model.demoMode {
+                    Text(model.connectionState.rawValue).font(.subheadline).foregroundStyle(.secondary)
+                }
                 HStack(spacing: 16) { GaugeCard(id: .rpm, max: 6500); GaugeCard(id: .speed, max: 200) }
                 LazyVGrid(columns: [.init(.flexible()), .init(.flexible())]) {
                     ForEach([SensorID.coolantTemperature, .engineLoad, .throttlePosition, .controlModuleVoltage], id: \.self) { SensorCard(id: $0) }
                 }
-                NavigationLink("Open every supported sensor", destination: SensorExplorerView()).buttonStyle(.borderedProminent).tint(.orange)
+                NavigationLink(model.demoMode ? "Browse demo sensors" : "Browse supported OBD-II parameters", destination: SensorExplorerView()).buttonStyle(.borderedProminent).tint(.orange)
             }.padding()
-        }.background(Color(.systemGroupedBackground)).navigationTitle("Dad's Garage").toolbar { Text(model.snapshot.engineRunning ? "ENGINE ON" : "ENGINE OFF").font(.caption.bold()).foregroundStyle(model.snapshot.engineRunning ? .green : .secondary) }
+        }.background(Color(.systemGroupedBackground)).navigationTitle("Dad's Garage").toolbar { if let rpm = model.snapshot.readings[.rpm] { Text(rpm.value > 0 ? "ENGINE ON" : "ENGINE OFF").font(.caption.bold()).foregroundStyle(rpm.value > 0 ? .green : .secondary) } }
     }
 }
 
@@ -50,22 +53,138 @@ struct GaugeCard: View {
 
 struct SensorCard: View {
     @Environment(AppModel.self) private var model; let id: SensorID
-    var body: some View { let reading = model.snapshot.readings[id]; VStack(alignment: .leading) { Text(id.title).font(.caption).foregroundStyle(.secondary); Text(reading.map { String(format: "%.1f %@", $0.value, $0.unit) } ?? "Not supported").font(.headline.monospacedDigit()); if let reading { SourceBadge(quality: reading.quality) } }.frame(maxWidth: .infinity, alignment: .leading).padding().background(.thinMaterial, in: RoundedRectangle(cornerRadius: 14)) }
+    var body: some View { let reading = model.snapshot.readings[id]; VStack(alignment: .leading) { Text(id.title).font(.caption).foregroundStyle(.secondary); Text(reading.map { String(format: "%.1f %@", $0.value, $0.unit) } ?? "Unavailable").font(.headline.monospacedDigit()); if let reading { SourceBadge(quality: reading.quality) } }.frame(maxWidth: .infinity, alignment: .leading).padding().background(.thinMaterial, in: RoundedRectangle(cornerRadius: 14)) }
 }
 
 struct SensorExplorerView: View {
     @Environment(AppModel.self) private var model
-    var body: some View { List(SensorID.allCases, id: \.self) { id in NavigationLink { SensorDetailView(id: id) } label: { let r = model.snapshot.readings[id]; VStack(alignment: .leading) { HStack { Text(id.title); Spacer(); Text(r.map { String(format: "%.1f %@", $0.value, $0.unit) } ?? "Unavailable") }; Text(r.map { "\($0.source) • \(String(format: "%.1f", $0.updateHz)) Hz" } ?? "Not reported by this vehicle").font(.caption).foregroundStyle(.secondary) } } }.navigationTitle("Sensor Explorer") }
+
+    var body: some View {
+        Group {
+            if model.demoMode {
+                List(SensorID.allCases.filter { model.snapshot.readings[$0] != nil }, id: \.self) { id in
+                    sensorLink(id, pid: nil)
+                }
+            } else if model.snapshot.supportedPIDs.isEmpty {
+                ContentUnavailableView(model.connectionState.rawValue, systemImage: "sensor")
+            } else {
+                List {
+                    if !model.snapshot.discoveryComplete {
+                        Text(model.connectionState == .discovering
+                             ? "Checking for more parameters…"
+                             : "The vehicle did not return its full list of parameters.")
+                            .foregroundStyle(.secondary)
+                    }
+                    ForEach(model.snapshot.supportedPIDs.sorted(), id: \.self) { pid in
+                        if let definition = StandardPIDs.definition(mode: 1, pid: pid) {
+                            sensorLink(definition.id, pid: pid)
+                        } else {
+                            NavigationLink {
+                                List { RawPIDSection(pid: pid) }.navigationTitle(pid.obdLabel)
+                            } label: {
+                                LabeledContent(pid.obdLabel, value: readingStatus(pid))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        .navigationTitle("Sensor Explorer")
+    }
+
+    private func sensorLink(_ id: SensorID, pid: UInt8?) -> some View {
+        NavigationLink {
+            SensorDetailView(id: id, pid: pid)
+        } label: {
+            let value = model.snapshot.readings[id].map { String(format: "%.1f %@", $0.value, $0.unit) }
+            LabeledContent(id.title, value: value ?? pid.map(readingStatus) ?? "Waiting for data")
+        }
+    }
+
+    private func readingStatus(_ pid: UInt8) -> String {
+        if model.snapshot.rawPIDReplies[pid] != nil { return "Raw data available" }
+        return model.snapshot.unavailablePIDs.contains(pid) ? "No data returned" : "Waiting for data"
+    }
 }
 
 struct SensorDetailView: View {
-    @Environment(AppModel.self) private var model; let id: SensorID
-    var body: some View { VStack { if let r = model.snapshot.readings[id] { Text("\(r.value, specifier: "%.2f") \(r.unit)").font(.largeTitle.bold().monospacedDigit()); SourceBadge(quality: r.quality); Chart(model.history[id] ?? []) { LineMark(x: .value("Time", $0.timestamp), y: .value(id.title, $0.value)).foregroundStyle(.orange) }.chartYAxisLabel(r.unit).frame(height: 260); LabeledContent("Source", value: r.source); LabeledContent("Requested update rate", value: String(format: "%.1f Hz", r.updateHz)) } else { ContentUnavailableView("Unsupported or not discovered", systemImage: "sensor", description: Text("Dad's Garage never invents missing readings.")) }; Spacer() }.padding().navigationTitle(id.title) }
+    @Environment(AppModel.self) private var model
+    let id: SensorID
+    let pid: UInt8?
+
+    var body: some View {
+        List {
+            if let reading = model.snapshot.readings[id] {
+                Section {
+                    Text("\(reading.value, specifier: "%.2f") \(reading.unit)")
+                        .font(.largeTitle.bold().monospacedDigit())
+                    SourceBadge(quality: reading.quality)
+                    Chart(model.history[id] ?? []) {
+                        LineMark(x: .value("Time", $0.timestamp), y: .value(id.title, $0.value))
+                            .foregroundStyle(.orange)
+                    }
+                    .chartYAxisLabel(reading.unit)
+                    .frame(height: 260)
+                    LabeledContent("Source", value: reading.source)
+                    if reading.updateHz > 0 {
+                        LabeledContent("Update rate", value: String(format: "%.1f Hz", reading.updateHz))
+                    }
+                }
+            }
+            if let pid { RawPIDSection(pid: pid) }
+        }
+        .navigationTitle(id.title)
+    }
+}
+
+private struct RawPIDSection: View {
+    @Environment(AppModel.self) private var model
+    let pid: UInt8
+
+    var body: some View {
+        Section {
+            if let replies = model.snapshot.rawPIDReplies[pid] {
+                ForEach(Array(replies.enumerated()), id: \.offset) { entry in
+                    Text(entry.element.map { String(format: "%02X", Int($0)) }.joined(separator: " "))
+                        .font(.body.monospaced())
+                        .textSelection(.enabled)
+                }
+            } else {
+                Text(model.snapshot.unavailablePIDs.contains(pid) ? "No data returned" : "Waiting for data")
+                    .foregroundStyle(.secondary)
+            }
+        } header: {
+            Text("\(pid.obdLabel) raw response")
+        }
+    }
+}
+
+private extension UInt8 {
+    var obdLabel: String {
+        if self == 0x01 { return "Monitor status (01 01)" }
+        return String(format: "PID 01 %02X", Int(self))
+    }
 }
 
 struct DiagnosticsView: View {
     @Environment(AppModel.self) private var model
-    var body: some View { List { Section("Status") { LabeledContent("Check engine light", value: model.snapshot.checkEngineLight ? "ON" : "Off"); LabeledContent("Connection", value: model.demoMode ? "Simulation" : model.bluetooth.state.rawValue) }; Section("Read-only safety") { Label("Reads codes and readiness only", systemImage: "lock.shield"); Text("Clearing codes, actuator tests, ECU programming, and raw CAN transmission are intentionally unavailable.").font(.caption).foregroundStyle(.secondary) }; Section("Trouble codes") { Text(model.snapshot.checkEngineLight ? "Simulated P-code demonstration; connect a vehicle to confirm codes." : "No confirmed codes") } }.navigationTitle("Diagnostics") }
+
+    var body: some View {
+        List {
+            Section("Status") {
+                let isReported = model.demoMode || model.snapshot.checkEngineLightReported
+                let light = isReported ? (model.snapshot.checkEngineLight ? "On" : "Off") : "Unavailable"
+                LabeledContent("Check engine light", value: light)
+                LabeledContent("Connection", value: model.demoMode ? "Simulation" : model.connectionState.rawValue)
+            }
+            Section("Diagnostic data") {
+                NavigationLink("Browse supported OBD-II parameters", destination: SensorExplorerView())
+                Text("Stored trouble codes are unavailable in this build.")
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .navigationTitle("Diagnostics")
+    }
 }
 
 struct SoundsView: View {
@@ -85,7 +204,7 @@ struct PhysicsView: View {
 
 struct GarageView: View {
     @Environment(AppModel.self) private var model
-    var body: some View { @Bindable var model = model; Form { Section("Default vehicle") { Text("2001–2002 Toyota Tundra").font(.headline); LabeledContent("Engine", value: "4.7L 2UZ-FE V8"); LabeledContent("Protocol", value: "ISO 9141-2 / auto-detect"); LabeledContent("Mass", value: "2,130 kg (editable)") }; Section("Data source") { Toggle("Demo mode", isOn: $model.demoMode); if !model.demoMode { Button("Find Veepeak adapter") { model.bluetooth.scan() }; Text(model.bluetooth.state.rawValue).foregroundStyle(.secondary) } }; Section("Appearance") { Toggle("Dark graphite theme", isOn: $model.darkMode) }; Section { Text("Built for Dad.").font(.headline).frame(maxWidth: .infinity) } }.navigationTitle("Garage") }
+    var body: some View { @Bindable var model = model; Form { Section("Default vehicle") { Text("2001–2002 Toyota Tundra").font(.headline); LabeledContent("Engine", value: "4.7L 2UZ-FE V8"); LabeledContent("Protocol", value: "ISO 9141-2 / auto-detect"); LabeledContent("Mass", value: "2,130 kg (editable)") }; Section("Data source") { Toggle("Demo mode", isOn: $model.demoMode); if !model.demoMode { Button("Find OBD adapter") { model.bluetooth.scan() }; Text(model.connectionState.rawValue).foregroundStyle(.secondary) } }; Section("Appearance") { Toggle("Dark graphite theme", isOn: $model.darkMode) }; Section { Text("Built for Dad.").font(.headline).frame(maxWidth: .infinity) } }.navigationTitle("Garage") }
 }
 
 extension SensorID { var title: String { rawValue.replacingOccurrences(of: "([a-z])([A-Z])", with: "$1 $2", options: .regularExpression).capitalized } }

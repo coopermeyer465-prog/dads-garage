@@ -7,6 +7,7 @@ public enum SensorID: String, CaseIterable, Codable, Sendable {
     case intakeAirTemperature, fuelLevel, controlModuleVoltage, manifoldPressure, engineRuntime
     case shortFuelTrim1, longFuelTrim1, timingAdvance, massAirFlow
     case shortFuelTrim2, longFuelTrim2, oxygenB1S1, oxygenB1S2, oxygenB2S1, oxygenB2S2
+    case ambientAirTemperature, engineOilTemperature, barometricPressure, engineFuelRate
 }
 
 public struct SensorReading: Identifiable, Codable, Equatable, Sendable {
@@ -26,8 +27,13 @@ public struct SensorReading: Identifiable, Codable, Equatable, Sendable {
 
 public struct VehicleSnapshot: Equatable, Sendable {
     public var readings: [SensorID: SensorReading]
+    public var supportedPIDs: Set<UInt8> = []
+    public var discoveryComplete = false
+    public var rawPIDReplies: [UInt8: [[UInt8]]] = [:]
+    public var unavailablePIDs: Set<UInt8> = []
     public var engineRunning: Bool
     public var checkEngineLight: Bool
+    public var checkEngineLightReported = false
     public var isSimulated: Bool
     public var timestamp: Date
     public init(readings: [SensorID: SensorReading] = [:], engineRunning: Bool = false, checkEngineLight: Bool = false, isSimulated: Bool, timestamp: Date = .now) {
@@ -75,7 +81,12 @@ public enum StandardPIDs {
         .init(id: .intakeAirTemperature, mode: 0x01, pid: 0x0F, bytes: 1, unit: "°C", priority: 20, preferredHz: 0.25) { Double($0[0]) - 40 },
         .init(id: .manifoldPressure, mode: 0x01, pid: 0x0B, bytes: 1, unit: "kPa", priority: 50, preferredHz: 1) { Double($0[0]) },
         .init(id: .engineRuntime, mode: 0x01, pid: 0x1F, bytes: 2, unit: "s", priority: 10, preferredHz: 0.2) { Double(Int($0[0]) * 256 + Int($0[1])) },
-        .init(id: .controlModuleVoltage, mode: 0x01, pid: 0x42, bytes: 2, unit: "V", priority: 15, preferredHz: 0.2) { (Double($0[0]) * 256 + Double($0[1])) / 1000 }
+        .init(id: .fuelLevel, mode: 0x01, pid: 0x2F, bytes: 1, unit: "%", priority: 20, preferredHz: 0.5) { Double($0[0]) * 100 / 255 },
+        .init(id: .barometricPressure, mode: 0x01, pid: 0x33, bytes: 1, unit: "kPa", priority: 15, preferredHz: 0.2) { Double($0[0]) },
+        .init(id: .controlModuleVoltage, mode: 0x01, pid: 0x42, bytes: 2, unit: "V", priority: 15, preferredHz: 0.2) { (Double($0[0]) * 256 + Double($0[1])) / 1000 },
+        .init(id: .ambientAirTemperature, mode: 0x01, pid: 0x46, bytes: 1, unit: "°C", priority: 15, preferredHz: 0.2) { Double($0[0]) - 40 },
+        .init(id: .engineOilTemperature, mode: 0x01, pid: 0x5C, bytes: 1, unit: "°C", priority: 20, preferredHz: 0.5) { Double($0[0]) - 40 },
+        .init(id: .engineFuelRate, mode: 0x01, pid: 0x5E, bytes: 2, unit: "L/h", priority: 20, preferredHz: 0.5) { (Double($0[0]) * 256 + Double($0[1])) * 0.05 }
     ]
 
     public static func definition(mode: UInt8, pid: UInt8) -> PIDDefinition? { definitions.first { $0.mode == mode && $0.pid == pid } }
