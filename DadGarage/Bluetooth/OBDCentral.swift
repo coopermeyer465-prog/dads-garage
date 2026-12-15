@@ -92,7 +92,7 @@ import Foundation
         }
         state = .scanning
         central.scanForPeripherals(withServices: nil, options: [CBCentralManagerScanOptionAllowDuplicatesKey: false])
-        schedule(after: .seconds(15)) { $0.fail(.failed) }
+        schedule(after: 15) { $0.fail(.failed) }
     }
 
     func centralManagerDidUpdateState(_ central: CBCentralManager) {
@@ -115,14 +115,14 @@ import Foundation
         peripheral.delegate = self
         state = .connecting
         central.connect(peripheral)
-        schedule(after: .seconds(12)) { $0.fail(.failed) }
+        schedule(after: 12) { $0.fail(.failed) }
     }
 
     func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
         guard peripheral === self.peripheral, state == .connecting else { return }
         state = .initializing
         peripheral.discoverServices(nil)
-        schedule(after: .seconds(8)) { $0.fail(.failed) }
+        schedule(after: 8) { $0.fail(.failed) }
     }
 
     func centralManager(_ central: CBCentralManager, didFailToConnect peripheral: CBPeripheral, error: Error?) {
@@ -135,7 +135,7 @@ import Foundation
         stopConnection()
         state = .idle
         if active {
-            schedule(after: .seconds(2)) { $0.beginScan() }
+            schedule(after: 2) { $0.beginScan() }
         }
     }
 
@@ -187,7 +187,7 @@ import Foundation
         }
         awaitingSubscription = true
         peripheral.setNotifyValue(true, for: serialPair.notify)
-        schedule(after: .seconds(5)) { $0.tryNextSerialPair() }
+        schedule(after: 5) { $0.tryNextSerialPair() }
     }
 
     func peripheral(_ peripheral: CBPeripheral, didUpdateNotificationStateFor characteristic: CBCharacteristic, error: Error?) {
@@ -205,7 +205,7 @@ import Foundation
         guard pendingRequest == nil, let peripheral, let serialPair else { return }
         let type: CBCharacteristicWriteType = serialPair.write.properties.contains(.write) ? .withResponse : .withoutResponse
         if type == .withoutResponse && !peripheral.canSendWriteWithoutResponse {
-            schedule(after: .milliseconds(120)) { $0.sendNext() }
+            schedule(after: 0.12) { $0.sendNext() }
             return
         }
 
@@ -224,13 +224,13 @@ import Foundation
         } else if let pid = poller.nextReading() {
             request = .reading(pid)
         } else {
-            schedule(after: .milliseconds(120)) { $0.sendNext() }
+            schedule(after: 0.12) { $0.sendNext() }
             return
         }
 
         pendingRequest = request
         incoming = ""
-        let timeout: Duration = request.command == "0100" ? .seconds(25) : .seconds(5)
+        let timeout: TimeInterval = request.command == "0100" ? 25 : 5
         schedule(after: timeout) { connection in
             if case .setup = request {
                 connection.tryNextSerialPair()
@@ -267,7 +267,7 @@ import Foundation
             if !poller.receiveSupport(response, for: pid) {
                 attempts += 1
                 if attempts < 3 {
-                    schedule(after: .seconds(1)) { $0.sendNext() }
+                    schedule(after: 1) { $0.sendNext() }
                     return
                 }
                 if pid == 0 { fail(.noVehicleResponse); return }
@@ -308,13 +308,13 @@ import Foundation
             }
             onReading?(poller.snapshot)
         }
-        schedule(after: .milliseconds(120)) { $0.sendNext() }
+        schedule(after: 0.12) { $0.sendNext() }
     }
 
-    private func schedule(after delay: Duration, action: @escaping @MainActor (OBDCentral) -> Void) {
+    private func schedule(after delay: TimeInterval, action: @escaping @MainActor (OBDCentral) -> Void) {
         work?.cancel()
         work = Task { [weak self] in
-            do { try await Task.sleep(for: delay) } catch { return }
+            do { try await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000)) } catch { return }
             guard let self, !Task.isCancelled else { return }
             action(self)
         }

@@ -14,7 +14,7 @@ import Foundation
         task?.cancel()
         task = Task { [weak self] in
             while !Task.isCancelled {
-                self?.tick(); try? await Task.sleep(for: .milliseconds(100))
+                self?.tick(); try? await Task.sleep(nanoseconds: 100_000_000)
             }
         }
     }

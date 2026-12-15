@@ -1,38 +1,38 @@
 import Foundation
-import Observation
+import Combine
 
-@MainActor @Observable final class AppModel {
-    var snapshot = VehicleSnapshot(isSimulated: false)
-    private(set) var connectionState: OBDCentral.State = .idle
-    var history: [SensorID: [SensorReading]] = [:]
-    var darkMode = UserDefaults.standard.object(forKey: "garageDarkMode") as? Bool ?? true {
+@MainActor final class AppModel: ObservableObject {
+    @Published var snapshot = VehicleSnapshot(isSimulated: false)
+    @Published private(set) var connectionState: OBDCentral.State = .idle
+    @Published var history: [SensorID: [SensorReading]] = [:]
+    @Published var darkMode = UserDefaults.standard.object(forKey: "garageDarkMode") as? Bool ?? true {
         didSet { UserDefaults.standard.set(darkMode, forKey: "garageDarkMode") }
     }
-    var masterMute = UserDefaults.standard.bool(forKey: "garageMasterMute") {
+    @Published var masterMute = UserDefaults.standard.bool(forKey: "garageMasterMute") {
         didSet { UserDefaults.standard.set(masterMute, forKey: "garageMasterMute") }
     }
-    var engineToneEnabled = UserDefaults.standard.object(forKey: "garageEngineToneEnabled") as? Bool ?? true {
+    @Published var engineToneEnabled = UserDefaults.standard.object(forKey: "garageEngineToneEnabled") as? Bool ?? true {
         didSet { UserDefaults.standard.set(engineToneEnabled, forKey: "garageEngineToneEnabled") }
     }
-    private(set) var automaticSoundStatus = "Waiting for adapter"
-    private(set) var codeScan: OBDCentral.CodeScan = .idle
+    @Published private(set) var automaticSoundStatus = "Waiting for adapter"
+    @Published private(set) var codeScan: OBDCentral.CodeScan = .idle
     private var wasMuted = false
-    var isParked = UserDefaults.standard.object(forKey: "garageParked") as? Bool ?? true {
+    @Published var isParked = UserDefaults.standard.object(forKey: "garageParked") as? Bool ?? true {
         didSet { UserDefaults.standard.set(isParked, forKey: "garageParked") }
     }
-    var drivingSounds = UserDefaults.standard.bool(forKey: "garageDrivingSounds") {
+    @Published var drivingSounds = UserDefaults.standard.bool(forKey: "garageDrivingSounds") {
         didSet { UserDefaults.standard.set(drivingSounds, forKey: "garageDrivingSounds") }
     }
-    var selectedTab = 0
-    var selectedEngineProfile = EngineProfile.profiles.first {
+    @Published var selectedTab = 0
+    @Published var selectedEngineProfile = EngineProfile.profiles.first {
         $0.id == UserDefaults.standard.string(forKey: "garageEngineProfile")
     } ?? .twoUZFE {
         didSet { UserDefaults.standard.set(selectedEngineProfile.id, forKey: "garageEngineProfile") }
     }
-    var importedSounds: [ImportedSound] = ImportedSound.loadAll()
-    var lastAutomaticEvent: VehicleEvent?
-    var lastAutomaticEventAt: Date?
-    var eventRules = AppModel.loadEventRules() {
+    @Published var importedSounds: [ImportedSound] = ImportedSound.loadAll()
+    @Published var lastAutomaticEvent: VehicleEvent?
+    @Published var lastAutomaticEventAt: Date?
+    @Published var eventRules = AppModel.loadEventRules() {
         didSet {
             if let data = try? JSONEncoder().encode(eventRules) {
                 UserDefaults.standard.set(data, forKey: "garageEventRules")
@@ -84,7 +84,7 @@ import Observation
                     if self.history[reading.id]!.count > 180 { self.history[reading.id]!.removeFirst() }
                 }
                 self.updateAudio(for: next, connection: state, now: .now)
-                try? await Task.sleep(for: .milliseconds(100))
+                try? await Task.sleep(nanoseconds: 100_000_000)
             }
         }
     }
@@ -123,10 +123,10 @@ import Observation
 
         let load = snapshot.readings[.engineLoad]
         // The render callback can expire its last live sample even if iOS pauses the main actor.
-        let validUntil: ContinuousClock.Instant?
+        let validUntil: TimeInterval?
         if let rpm, let speed {
             let remaining = 3 - now.timeIntervalSince(min(rpm.timestamp, speed.timestamp))
-            validUntil = .now.advanced(by: .seconds(max(0, remaining)))
+            validUntil = EngineAudioController.monotonicTime + max(0, remaining)
         } else {
             validUntil = nil
         }

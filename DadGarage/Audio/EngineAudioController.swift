@@ -1,6 +1,6 @@
 import AVFoundation
 import Foundation
-import os
+import Dispatch
 
 struct EngineProfile: Identifiable, Hashable, Sendable {
     var id: String { name }; var name: String; var cylinders: Int; var firingOrder: [Int]; var harmonicMix: [Double]; var pitchScale: Double
@@ -18,17 +18,38 @@ private struct EngineRenderSettings: Sendable {
     var rpm = 0.0
     var load = 0.0
     var profile = EngineProfile.twoUZFE
-    var validUntil: ContinuousClock.Instant?
+    var validUntil: TimeInterval?
+}
+
+private final class EngineRenderState: @unchecked Sendable {
+    private let lock = NSLock()
+    private var settings = EngineRenderSettings()
+
+    func replace(with value: EngineRenderSettings) {
+        lock.lock()
+        settings = value
+        lock.unlock()
+    }
+
+    func readIfAvailable() -> EngineRenderSettings? {
+        guard lock.try() else { return nil }
+        defer { lock.unlock() }
+        return settings
+    }
 }
 
 @MainActor final class EngineAudioController {
+    nonisolated static var monotonicTime: TimeInterval {
+        Double(DispatchTime.now().uptimeNanoseconds) / 1_000_000_000
+    }
+
     static let builtInSoundNames = ["Cartoon Feet", "Cartoon Whoosh", "Tire Squeal", "Tiny Race Car", "Goofy Startup", "Comical Shutdown", "Retro Arcade", "Turbo Whistle", "Gear Change"]
     private let engine = AVAudioEngine(); private let source: AVAudioSourceNode
     private let previewPlayer = AVAudioPlayerNode()
     private var importedPlayer: AVAudioPlayer?
     private var eventPlaybackUntil: Date?
     private var nextStartAttempt = Date.distantPast
-    private let renderSettings = OSAllocatedUnfairLock(initialState: EngineRenderSettings())
+    private let renderSettings = EngineRenderState()
 
     init() {
         let format = AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 2)!
@@ -55,7 +76,7 @@ private struct EngineRenderSettings: Sendable {
 
     private nonisolated static func makeRenderSource(
         format: AVAudioFormat,
-        settings: OSAllocatedUnfairLock<EngineRenderSettings>
+        settings: EngineRenderState
     ) -> AVAudioSourceNode {
         let sampleRate = format.sampleRate
         var current = EngineRenderSettings()
@@ -70,12 +91,12 @@ private struct EngineRenderSettings: Sendable {
         let pulseDecay = exp(-1 / (sampleRate * 0.009))
         let dcFilter = 1 - exp(-2 * Double.pi * 22 / sampleRate)
         return AVAudioSourceNode(format: format) { isSilence, _, frameCount, audioBufferList in
-            if let latest = settings.withLockIfAvailable({ $0 }) {
+            if let latest = settings.readIfAvailable() {
                 current = latest
             }
 
             let buffers = UnsafeMutableAudioBufferListPointer(audioBufferList)
-            let silent = current.rpm <= 0 || (current.validUntil.map { ContinuousClock.now >= $0 } ?? false)
+            let silent = current.rpm <= 0 || (current.validUntil.map { monotonicTime >= $0 } ?? false)
             isSilence.pointee = ObjCBool(silent)
             let smoothing = 1 - exp(-Double(frameCount) / (sampleRate * 0.12))
             smoothedRPM += ((silent ? 0 : current.rpm) - smoothedRPM) * smoothing
@@ -127,18 +148,13 @@ private struct EngineRenderSettings: Sendable {
         }
     }
 
-    func update(rpm: Double, load: Double, profile: EngineProfile, validUntil: ContinuousClock.Instant?) {
+    func update(rpm: Double, load: Double, profile: EngineProfile, validUntil: TimeInterval?) {
         if rpm > 0 { _ = ensurePlayback() }
-        renderSettings.withLock {
-            $0 = EngineRenderSettings(rpm: rpm, load: load, profile: profile, validUntil: validUntil)
-        }
+        renderSettings.replace(with: EngineRenderSettings(rpm: rpm, load: load, profile: profile, validUntil: validUntil))
     }
 
     func silence() {
-        renderSettings.withLock {
-            $0.rpm = 0
-            $0.load = 0
-        }
+        renderSettings.replace(with: EngineRenderSettings())
     }
     var outputName: String { AVAudioSession.sharedInstance().currentRoute.outputs.first?.portName ?? "iPhone" }
 
