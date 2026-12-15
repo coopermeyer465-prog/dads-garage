@@ -18,7 +18,7 @@ targets:
         CFBundleDisplayName: "Dad's Garage"
         NSBluetoothAlwaysUsageDescription: "Dad's Garage connects to your chosen OBD-II adapter to read vehicle diagnostics."
         NSBluetoothPeripheralUsageDescription: "Dad's Garage uses Bluetooth to read vehicle diagnostics."
-        UIBackgroundModes: [bluetooth-central]
+        UIBackgroundModes: [bluetooth-central, audio]
         UILaunchScreen: {}
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
     settings:

@@ -120,7 +120,9 @@ public enum OBDParser {
 public struct Mode01Poller: Sendable {
     public private(set) var snapshot = VehicleSnapshot(isSimulated: false)
     public private(set) var discoveryPID: UInt8? = 0
+    private static let liveAudioPIDs: Set<UInt8> = [0x0C, 0x0D]
     private var pollDue: [UInt8: Date] = [:]
+    private var consecutiveAudioReads = 0
 
     public init() {}
 
@@ -151,10 +153,21 @@ public struct Mode01Poller: Sendable {
     }
 
     public mutating func nextReading(now: Date = .now) -> UInt8? {
-        guard discoveryPID == nil, let next = pollDue.min(by: { lhs, rhs in
+        guard discoveryPID == nil else { return nil }
+        let due = pollDue.filter { $0.value <= now }.sorted { lhs, rhs in
             if lhs.value != rhs.value { return lhs.value < rhs.value }
             return lhs.key < rhs.key
-        }), next.value <= now else { return nil }
+        }
+        // Reserve time for other sensors even if the bus cannot meet the requested audio update rate.
+        let preferAudio = consecutiveAudioReads < 2
+        guard let next = due.first(where: { Self.liveAudioPIDs.contains($0.key) == preferAudio }) ?? due.first else {
+            return nil
+        }
+        if Self.liveAudioPIDs.contains(next.key) {
+            consecutiveAudioReads = min(consecutiveAudioReads + 1, 2)
+        } else {
+            consecutiveAudioReads = 0
+        }
 
         let frequency = StandardPIDs.definition(mode: 1, pid: next.key)?.preferredHz ?? 0.25
         pollDue[next.key] = now.addingTimeInterval(1 / frequency)

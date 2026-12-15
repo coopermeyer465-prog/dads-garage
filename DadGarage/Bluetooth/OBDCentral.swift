@@ -28,6 +28,7 @@ import Foundation
     }
 
     var latest: VehicleSnapshot { poller.snapshot }
+    var onReading: ((VehicleSnapshot) -> Void)?
     private(set) var state: State = .idle
     private var central: CBCentralManager!
     private var peripheral: CBPeripheral?
@@ -253,6 +254,7 @@ import Foundation
             }
         case .reading(let pid):
             poller.receiveReading(response, for: pid)
+            onReading?(poller.snapshot)
         }
         schedule(after: .milliseconds(120)) { $0.sendNext() }
     }

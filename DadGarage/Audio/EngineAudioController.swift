@@ -18,6 +18,7 @@ private struct EngineRenderSettings: Sendable {
     var rpm = 0.0
     var load = 0.0
     var profile = EngineProfile.twoUZFE
+    var validUntil: ContinuousClock.Instant?
 }
 
 @MainActor final class EngineAudioController {
@@ -25,7 +26,8 @@ private struct EngineRenderSettings: Sendable {
     private let engine = AVAudioEngine(); private let source: AVAudioSourceNode
     private let previewPlayer = AVAudioPlayerNode()
     private var importedPlayer: AVAudioPlayer?
-    private var eventIsPlaying = false
+    private var eventPlaybackUntil: Date?
+    private var nextStartAttempt = Date.distantPast
     private let renderSettings = OSAllocatedUnfairLock(initialState: EngineRenderSettings())
 
     init() {
@@ -33,9 +35,22 @@ private struct EngineRenderSettings: Sendable {
         source = Self.makeRenderSource(format: format, settings: renderSettings)
         engine.attach(source); engine.connect(source, to: engine.mainMixerNode, format: format)
         engine.attach(previewPlayer); engine.connect(previewPlayer, to: engine.mainMixerNode, format: format)
-        try? AVAudioSession.sharedInstance().setCategory(.ambient, mode: .default, options: [.mixWithOthers, .allowBluetoothA2DP, .duckOthers])
-        try? AVAudioSession.sharedInstance().setActive(true)
-        try? engine.start()
+    }
+
+    private func ensurePlayback() -> Bool {
+        if engine.isRunning { return true }
+        let now = Date()
+        guard now >= nextStartAttempt else { return false }
+        nextStartAttempt = now.addingTimeInterval(1)
+        do {
+            let session = AVAudioSession.sharedInstance()
+            try session.setCategory(.playback, mode: .default, options: .mixWithOthers)
+            try session.setActive(true)
+            try engine.start()
+            return true
+        } catch {
+            return false
+        }
     }
 
     private nonisolated static func makeRenderSource(
@@ -53,9 +68,10 @@ private struct EngineRenderSettings: Sendable {
             }
 
             let buffers = UnsafeMutableAudioBufferListPointer(audioBufferList)
-            let silent = current.rpm <= 0
+            let silent = current.rpm <= 0 || (current.validUntil.map { ContinuousClock.now >= $0 } ?? false)
             isSilence.pointee = ObjCBool(silent)
-            smoothedRPM += (current.rpm - smoothedRPM) * 0.008
+            let smoothing = 1 - exp(-Double(frameCount) / (sampleRate * 0.12))
+            smoothedRPM += (current.rpm - smoothedRPM) * smoothing
             // Each cylinder in a four-stroke engine fires once per two crank revolutions.
             let firingHz = smoothedRPM / 60 * Double(current.profile.cylinders) / 2 * current.profile.pitchScale
             let phaseIncrement = 2 * Double.pi * firingHz / sampleRate
@@ -78,8 +94,11 @@ private struct EngineRenderSettings: Sendable {
         }
     }
 
-    func update(rpm: Double, load: Double, profile: EngineProfile) {
-        renderSettings.withLock { $0 = EngineRenderSettings(rpm: rpm, load: load, profile: profile) }
+    func update(rpm: Double, load: Double, profile: EngineProfile, validUntil: ContinuousClock.Instant?) {
+        if rpm > 0 { _ = ensurePlayback() }
+        renderSettings.withLock {
+            $0 = EngineRenderSettings(rpm: rpm, load: load, profile: profile, validUntil: validUntil)
+        }
     }
 
     func silence() {
@@ -90,27 +109,38 @@ private struct EngineRenderSettings: Sendable {
     }
     var outputName: String { AVAudioSession.sharedInstance().currentRoute.outputs.first?.portName ?? "iPhone" }
 
+    func stopSounds(automaticOnly: Bool = false) {
+        guard !automaticOnly || eventPlaybackUntil != nil else { return }
+        previewPlayer.stop()
+        importedPlayer?.stop()
+        eventPlaybackUntil = nil
+    }
+
     func preview(soundName: String, importedURL: URL?, volume: Double, pitchSemitones: Double) {
-        play(soundName: soundName, importedURL: importedURL, volume: volume, pitchSemitones: pitchSemitones, automatic: false)
+        _ = play(soundName: soundName, importedURL: importedURL, volume: volume, pitchSemitones: pitchSemitones)
     }
 
-    func playEvent(soundName: String, importedURL: URL?, volume: Double, pitchSemitones: Double) {
-        guard !eventIsPlaying else { return }
-        eventIsPlaying = true
-        play(soundName: soundName, importedURL: importedURL, volume: volume, pitchSemitones: pitchSemitones, automatic: true)
+    func playEvent(soundName: String, importedURL: URL?, volume: Double, pitchSemitones: Double) -> Bool {
+        guard Date() >= (eventPlaybackUntil ?? .distantPast),
+              let duration = play(soundName: soundName, importedURL: importedURL, volume: volume,
+                                  pitchSemitones: pitchSemitones) else { return false }
+        eventPlaybackUntil = Date().addingTimeInterval(duration)
+        return true
     }
 
-    private func play(soundName: String, importedURL: URL?, volume: Double, pitchSemitones: Double, automatic: Bool) {
-        previewPlayer.stop(); importedPlayer?.stop()
+    private func play(soundName: String, importedURL: URL?, volume: Double, pitchSemitones: Double) -> TimeInterval? {
+        guard volume > 0, ensurePlayback() else { return nil }
+        stopSounds()
         if let importedURL, let player = try? AVAudioPlayer(contentsOf: importedURL) {
-            importedPlayer = player; player.volume = Float(min(max(volume, 0), 1)); player.enableRate = true
-            player.rate = Float(pow(2, pitchSemitones / 12)).clamped(to: 0.5...2); player.play()
-            if automatic { Task { try? await Task.sleep(for: .seconds(min(player.duration / Double(player.rate), 4))); self.eventIsPlaying = false } }
-            return
+            importedPlayer = player
+            player.volume = Float(min(max(volume, 0), 1))
+            player.enableRate = true
+            player.rate = Float(pow(2, pitchSemitones / 12)).clamped(to: 0.5...2)
+            return player.play() ? player.duration / Double(player.rate) : nil
         }
         let sampleRate = 48_000.0, duration = 0.55
         guard let format = AVAudioFormat(standardFormatWithSampleRate: sampleRate, channels: 2),
-              let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(sampleRate * duration)) else { return }
+              let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(sampleRate * duration)) else { return nil }
         buffer.frameLength = buffer.frameCapacity
         let base = 180.0 + Double(Self.builtInSoundNames.firstIndex(of: soundName) ?? 0) * 55
         for channel in 0..<Int(format.channelCount) {
@@ -122,7 +152,7 @@ private struct EngineRenderSettings: Sendable {
             }
         }
         previewPlayer.scheduleBuffer(buffer, at: nil); previewPlayer.play()
-        if automatic { Task { try? await Task.sleep(for: .seconds(duration)); self.eventIsPlaying = false } }
+        return duration
     }
 }
 

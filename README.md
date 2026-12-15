@@ -175,7 +175,7 @@ It checks RPM parsing, supported-PID bitmaps, DTC decoding, physics, and stale-d
 
 - Full iOS compilation and native XCTest remain unverified until full Xcode is installed and selected.
 - The manufacturer confirms BLE operation but does not publish service/characteristic UUIDs. The app intentionally discovers and validates characteristics rather than hard-coding unverified community UUIDs.
-- Check the vehicle with the app in the foreground. iOS can suspend live polling in the background.
+- An active parked sound session can play with the screen locked or another app open. Background Bluetooth delivery depends on iOS and the adapter connection.
 - Automatic event playback is implemented but still requires an iPhone audio test and threshold tuning. It preempts overlapping effects, honors cooldowns, and is disabled when muted, moving outside simulation, stale, or disconnected.
 
 ## Research basis

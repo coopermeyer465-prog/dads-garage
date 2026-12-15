@@ -52,4 +52,36 @@ let beforeBrake = VehicleSnapshot(readings: [.speed: .init(id: .speed, value: 60
 let afterBrake = VehicleSnapshot(readings: [.speed: .init(id: .speed, value: 54, unit: "km/h", timestamp: start.addingTimeInterval(0.5), quality: .simulated, source: "verify", updateHz: 10)], engineRunning: true, isSimulated: true, timestamp: start.addingTimeInterval(0.5))
 _ = brakingDetector.detect(current: beforeBrake, rules: [brakeRule], now: start, parkedOrSimulation: true)
 try require(brakingDetector.detect(current: afterBrake, rules: [brakeRule], now: start.addingTimeInterval(0.5), parkedOrSimulation: true).first?.id == brakeRule.id, "hard-deceleration rate")
+var busyBus = Mode01Poller()
+try require(busyBus.receiveSupport("41 00 FF FF FF FE", for: 0, now: discoveryTime), "busy bus discovery")
+let polls = (0..<100).compactMap { index -> (Int, UInt8)? in
+    let now = discoveryTime.addingTimeInterval(Double(index) * 0.5)
+    return busyBus.nextReading(now: now).map { (index, $0) }
+}
+for pid: UInt8 in [0x0C, 0x0D] {
+    let slots = polls.filter { $0.1 == pid }.map { $0.0 }
+    try require(slots.count > 20 && zip(slots, slots.dropFirst()).allSatisfy { $1 - $0 <= 3 },
+                "audio telemetry stays fresh on a busy bus")
+}
+try require(Set(polls.map { $0.1 }) == busyBus.snapshot.supportedPIDs,
+            "audio priority still polls the other sensors")
+
+var liveDetector = EventDetector()
+let revRule = EventRule(event: .revving, threshold: 1200)
+func liveRPM(_ value: Double, received: Double, snapshot: Double) -> VehicleSnapshot {
+    let reading = SensorReading(id: .rpm, value: value, unit: "rpm",
+                                timestamp: start.addingTimeInterval(received), quality: .measured,
+                                source: "verify", updateHz: 1)
+    return VehicleSnapshot(readings: [.rpm: reading], engineRunning: true, isSimulated: false,
+                           timestamp: start.addingTimeInterval(snapshot))
+}
+_ = liveDetector.detect(current: liveRPM(800, received: 0, snapshot: 0), rules: [revRule], now: start, parkedOrSimulation: true)
+_ = liveDetector.detect(current: liveRPM(800, received: 0, snapshot: 0.95), rules: [revRule],
+                        now: start.addingTimeInterval(0.95), parkedOrSimulation: true)
+try require(liveDetector.detect(current: liveRPM(1000, received: 1, snapshot: 1), rules: [revRule],
+                               now: start.addingTimeInterval(1), parkedOrSimulation: true).isEmpty,
+            "unrelated replies cannot shorten the RPM measurement interval")
+try require(liveDetector.detect(current: liveRPM(1800, received: 1.5, snapshot: 1.5), rules: [revRule],
+                               now: start.addingTimeInterval(1.5), parkedOrSimulation: true).first?.id == revRule.id,
+            "live rev sound triggers on a measured RPM rise")
 print("Core verification passed: parser, multi-controller PID discovery and live polling, DTCs, physics, stale-data safety, and hard-deceleration events")

@@ -8,6 +8,8 @@ import Observation
     var demoMode = true
     var darkMode = true
     var masterMute = false
+    private(set) var automaticSoundStatus = "Demo mode"
+    private var wasMuted = false
     var isParked = true
     var selectedTab = 0
     var selectedEngineProfile = EngineProfile.twoUZFE
@@ -32,6 +34,10 @@ import Observation
     private var previousDemoMode = true
 
     init() {
+        bluetooth.onReading = { [weak self] snapshot in
+            guard let self, !self.demoMode else { return }
+            self.updateAudio(for: snapshot, connection: self.bluetooth.state, now: .now)
+        }
         refreshTask = Task { [weak self] in
             await self?.simulation.start()
             while !Task.isCancelled {
@@ -57,24 +63,60 @@ import Observation
                     self.history[reading.id, default: []].append(reading)
                     if self.history[reading.id]!.count > 180 { self.history[reading.id]!.removeFirst() }
                 }
-                let rpm = next.readings[.rpm]
-                let speed = next.readings[.speed]
-                let parked = self.isParked && state == .connected && speed?.isFresh() == true && speed?.value == 0
-                let audioAllowed = !self.masterMute && (self.demoMode || (parked && rpm?.isFresh() == true))
-                if audioAllowed {
-                    self.audio.update(rpm: next.readings[.rpm]?.value ?? 0, load: next.readings[.engineLoad]?.value ?? 0, profile: self.selectedEngineProfile)
-                    let triggered = self.eventDetector.detect(current: next, rules: self.eventRules, parkedOrSimulation: true)
-                    if let rule = triggered.first {
-                        self.playAutomatically(rule)
-                        self.lastAutomaticEvent = rule.event
-                        self.lastAutomaticEventAt = .now
-                    }
-                } else {
-                    self.eventDetector.reset()
-                    self.audio.silence()
-                }
+                self.updateAudio(for: next, connection: state, now: .now)
                 try? await Task.sleep(for: .milliseconds(100))
             }
+        }
+    }
+
+    private func updateAudio(for snapshot: VehicleSnapshot, connection: OBDCentral.State, now: Date) {
+        let rpm = snapshot.readings[.rpm]
+        let speed = snapshot.readings[.speed]
+        let blocked: String?
+        if masterMute {
+            blocked = "Muted"
+        } else if demoMode {
+            blocked = nil
+        } else if connection != .connected {
+            blocked = "Waiting for adapter"
+        } else if !isParked {
+            blocked = "Turn on Parked to play live sounds"
+        } else if speed?.isFresh(at: now) != true {
+            blocked = "Waiting for vehicle speed"
+        } else if speed?.value != 0 {
+            blocked = "Paused while vehicle is moving"
+        } else if rpm?.isFresh(at: now) != true {
+            blocked = "Waiting for engine RPM"
+        } else {
+            blocked = nil
+        }
+
+        let status = blocked ?? (demoMode ? "Demo mode" : "Ready while parked")
+        if status != automaticSoundStatus { automaticSoundStatus = status }
+        if masterMute && !wasMuted { audio.stopSounds() }
+        wasMuted = masterMute
+        guard blocked == nil else {
+            eventDetector.reset()
+            audio.silence()
+            audio.stopSounds(automaticOnly: true)
+            return
+        }
+
+        let load = snapshot.readings[.engineLoad]
+        // The render callback can expire its last live sample even if iOS pauses the main actor.
+        let validUntil: ContinuousClock.Instant?
+        if !demoMode, let rpm, let speed {
+            let remaining = 3 - now.timeIntervalSince(min(rpm.timestamp, speed.timestamp))
+            validUntil = .now.advanced(by: .seconds(max(0, remaining)))
+        } else {
+            validUntil = nil
+        }
+        audio.update(rpm: rpm?.value ?? 0, load: load?.isFresh(at: now) == true ? load?.value ?? 0 : 0,
+                     profile: selectedEngineProfile, validUntil: validUntil)
+        let triggered = eventDetector.detect(current: snapshot, rules: eventRules, now: now, parkedOrSimulation: true)
+        if let rule = triggered.first, playAutomatically(rule) {
+            lastAutomaticEvent = rule.event
+            lastAutomaticEventAt = now
         }
     }
 
@@ -96,9 +138,9 @@ import Observation
         audio.preview(soundName: rule.assignedSound, importedURL: imported, volume: rule.volume, pitchSemitones: rule.pitch)
     }
 
-    private func playAutomatically(_ rule: EventRule) {
+    private func playAutomatically(_ rule: EventRule) -> Bool {
         let imported = importedSounds.first(where: { $0.name == rule.assignedSound })?.url
-        audio.playEvent(soundName: rule.assignedSound, importedURL: imported, volume: rule.volume, pitchSemitones: rule.pitch)
+        return audio.playEvent(soundName: rule.assignedSound, importedURL: imported, volume: rule.volume, pitchSemitones: rule.pitch)
     }
 }
 

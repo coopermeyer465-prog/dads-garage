@@ -28,25 +28,33 @@ public struct EventDetector: Sendable {
             idleBeganAt = nil
             return []
         }
-        let rpm = current.readings[.rpm]?.value ?? 0, oldRPM = old.readings[.rpm]?.value ?? 0
-        let speed = current.readings[.speed]?.value ?? 0, oldSpeed = old.readings[.speed]?.value ?? 0
-        let throttle = current.readings[.throttlePosition]?.value ?? 0, oldThrottle = old.readings[.throttlePosition]?.value ?? 0
-        let interval = max(0.05, current.timestamp.timeIntervalSince(old.timestamp))
-        let rpmRate = (rpm - oldRPM) / interval
-        let speedRate = (speed - oldSpeed) / interval
-        let throttleRate = abs(throttle - oldThrottle) / interval
+        let rpm = current.readings[.rpm]?.value ?? 0
+        let speed = current.readings[.speed]?.value ?? 0
+        let oldSpeed = old.readings[.speed]?.value ?? 0
+
+        func rate(_ id: SensorID) -> Double? {
+            guard let reading = current.readings[id], let earlier = old.readings[id],
+                  reading.isFresh(at: now), earlier.isFresh(at: now),
+                  reading.timestamp > earlier.timestamp else { return nil }
+            return (reading.value - earlier.value) / reading.timestamp.timeIntervalSince(earlier.timestamp)
+        }
+
+        let rpmRate = rate(.rpm)
+        let speedRate = rate(.speed)
+        let throttleRate = rate(.throttlePosition)
+        let engineTransitionObserved = current.isSimulated || rpmRate != nil
         let isIdling = current.engineRunning && speed < 1 && rpm > 0 && rpm < 1_200
         if isIdling { idleBeganAt = idleBeganAt ?? now } else { idleBeganAt = nil }
         return rules.compactMap { rule in
             guard rule.enabled, now.timeIntervalSince(lastFired[rule.id] ?? .distantPast) >= rule.cooldown else { return nil }
             let fires: Bool = switch rule.event {
-            case .engineStarted: !old.engineRunning && current.engineRunning
-            case .engineStopped: old.engineRunning && !current.engineRunning
-            case .revving: rpmRate >= rule.threshold
-            case .acceleration: speedRate >= rule.threshold
-            case .deceleration: -speedRate >= rule.threshold
-            case .speedCrossing: oldSpeed < rule.threshold && speed >= rule.threshold
-            case .throttleChange: throttleRate >= rule.threshold
+            case .engineStarted: engineTransitionObserved && !old.engineRunning && current.engineRunning
+            case .engineStopped: engineTransitionObserved && old.engineRunning && !current.engineRunning
+            case .revving: rpmRate.map { $0 >= rule.threshold } ?? false
+            case .acceleration: speedRate.map { $0 >= rule.threshold } ?? false
+            case .deceleration: speedRate.map { -$0 >= rule.threshold } ?? false
+            case .speedCrossing: speedRate != nil && oldSpeed < rule.threshold && speed >= rule.threshold
+            case .throttleChange: throttleRate.map { abs($0) >= rule.threshold } ?? false
             case .extendedIdle: idleBeganAt.map { now.timeIntervalSince($0) >= rule.threshold } ?? false
             }
             if fires { lastFired[rule.id] = now; return rule }
