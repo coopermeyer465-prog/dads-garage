@@ -91,4 +91,10 @@ try require(liveDetector.detect(current: liveRPM(1000, received: 1, snapshot: 1)
 try require(liveDetector.detect(current: liveRPM(1800, received: 1.5, snapshot: 1.5), rules: [revRule],
                                now: start.addingTimeInterval(1.5), parkedOrSimulation: true).first?.id == revRule.id,
             "live rev sound triggers on a measured RPM rise")
+try require(TroubleCode(" p0308 ")?.interpretation?.title == "Cylinder 8 misfire", "normalized cylinder-specific interpretation")
+try require(TroubleCode("P0174")?.interpretation?.title == "Fuel mixture too lean on bank 2", "bank-specific interpretation")
+try require(TroubleCode("P0455")?.interpretation?.title == "Large fuel vapor leak", "EVAP leak-size interpretation")
+try require(TroubleCode("P1999")?.interpretation == nil && TroubleCode("P1999")?.system == "Powertrain",
+            "unmapped codes keep their system and exact identifier")
+try require(TroubleCode("P030") == nil && TroubleCode("P03GG") == nil, "reject malformed code input")
 print("Core verification passed: parser, multi-controller PID discovery and live polling, DTCs, physics, stale-data safety, and hard-deceleration events")

@@ -7,6 +7,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		0108C25D1E93AEFBEAA1636D /* TroubleCode.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4BD54D090BD058C79908821E /* TroubleCode.swift */; };
 		0AED024D48D81D2E689A77D3 /* EngineAudioController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 41ECA802D70BDC3C7BF412CE /* EngineAudioController.swift */; };
 		13CC06B61CEA0A3FC4AE7C26 /* DadsGarageApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4BD527BB0F74870D57E6ED71 /* DadsGarageApp.swift */; };
 		3673127157AF3E0EDE3CA341 /* OBDCentral.swift in Sources */ = {isa = PBXBuildFile; fileRef = DF21B18AFF28702D13A900A3 /* OBDCentral.swift */; };
@@ -37,6 +38,7 @@
 		451F0A3C79D955E052384B91 /* CoreTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CoreTests.swift; sourceTree = "<group>"; };
 		4781FD2754183DE8B18F86E0 /* RootView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RootView.swift; sourceTree = "<group>"; };
 		4BD527BB0F74870D57E6ED71 /* DadsGarageApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DadsGarageApp.swift; sourceTree = "<group>"; };
+		4BD54D090BD058C79908821E /* TroubleCode.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TroubleCode.swift; sourceTree = "<group>"; };
 		64A213E566C23C01C75C0214 /* AppModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppModel.swift; sourceTree = "<group>"; };
 		6A39D662A549352F3DEC2DB9 /* EventDetector.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EventDetector.swift; sourceTree = "<group>"; };
 		6DE3540A657057856952F929 /* OBDParser.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OBDParser.swift; sourceTree = "<group>"; };
@@ -113,6 +115,7 @@
 				70DEEEA54737A471121AA0CB /* Simulation.swift */,
 				C1C8CC447C96F85C92072A2D /* Telemetry.swift */,
 				9CFB42C2D43966662CA9DC66 /* Trip.swift */,
+				4BD54D090BD058C79908821E /* TroubleCode.swift */,
 			);
 			path = Core;
 			sourceTree = "<group>";
@@ -226,6 +229,7 @@
 				81FBEC2FE14F412B17898933 /* Simulation.swift in Sources */,
 				553BCCF0D525EC394E99EEB2 /* Telemetry.swift in Sources */,
 				FCA134A278D2F35FB96A908F /* Trip.swift in Sources */,
+				0108C25D1E93AEFBEAA1636D /* TroubleCode.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

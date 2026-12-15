@@ -228,6 +228,8 @@ private extension UInt8 {
 struct DiagnosticsView: View {
     @Environment(AppModel.self) private var model
 
+    @State private var lookupCode = ""
+
     var body: some View {
         List {
             Section("Status") {
@@ -252,37 +254,73 @@ struct DiagnosticsView: View {
                     ProgressView("Reading stored codes")
                 case .results(let codes):
                     if codes.isEmpty { Text("No stored codes reported") }
-                    ForEach(codes, id: \.self) { code in
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(code).font(.headline.monospaced())
-                            if let label = description(for: code) {
-                                Text(label).font(.subheadline).foregroundStyle(.secondary)
-                            }
+                    ForEach(codes.compactMap(TroubleCode.init), id: \.self) { code in
+                        NavigationLink {
+                            TroubleCodeDetailView(code: code)
+                        } label: {
+                            TroubleCodeLabel(code: code)
                         }
-                        .textSelection(.enabled)
                     }
                 case .noResponse:
                     Text("The truck didn’t return stored codes. Check that the ignition is on and try again.")
                         .foregroundStyle(.secondary)
                 }
             }
+            Section("Look up a code") {
+                TextField("OBD-II code", text: $lookupCode, prompt: Text("P0301"))
+                    .font(.body.monospaced())
+                    .autocorrectionDisabled()
+                    .textInputAutocapitalization(.characters)
+                if let code = TroubleCode(lookupCode) {
+                    NavigationLink {
+                        TroubleCodeDetailView(code: code)
+                    } label: {
+                        TroubleCodeLabel(code: code)
+                    }
+                } else if !lookupCode.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    Text("Enter a five-character code such as P0301.").foregroundStyle(.secondary)
+                }
+            }
         }
         .navigationTitle("Diagnostics")
     }
 
-    private func description(for code: String) -> String? {
-        if code.hasPrefix("P03"), let cylinder = Int(code.suffix(2)), (1...12).contains(cylinder) {
-            return "Cylinder \(cylinder) misfire detected"
+}
+
+private struct TroubleCodeLabel: View {
+    let code: TroubleCode
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(code.value).font(.headline.monospaced())
+            Text(code.interpretation?.title ?? code.system)
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
         }
-        return switch code {
-        case "P0133": "Oxygen sensor slow response, bank 1 sensor 1"
-        case "P0171": "Fuel system too lean, bank 1"
-        case "P0174": "Fuel system too lean, bank 2"
-        case "P0300": "Random or multiple cylinder misfire detected"
-        case "P0420": "Catalyst efficiency below threshold, bank 1"
-        case "P0430": "Catalyst efficiency below threshold, bank 2"
-        default: nil
+    }
+}
+
+private struct TroubleCodeDetailView: View {
+    let code: TroubleCode
+
+    var body: some View {
+        List {
+            if let interpretation = code.interpretation {
+                Section("What the vehicle detected") {
+                    Text(interpretation.title).font(.headline)
+                    Text(interpretation.meaning)
+                }
+                Section("Checks that can narrow it down") {
+                    ForEach(interpretation.checks, id: \.self) { check in Text(check) }
+                }
+            } else {
+                Section(code.system) {
+                    Text("Look up \(code.value) in the service information for the vehicle’s year, make, model, and engine.")
+                }
+            }
         }
+        .textSelection(.enabled)
+        .navigationTitle(code.value)
     }
 }
 
