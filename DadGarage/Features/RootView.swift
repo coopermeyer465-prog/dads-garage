@@ -335,6 +335,7 @@ struct SoundsView: View {
             Section("Playback") {
                 Toggle("Master mute", isOn: $model.masterMute)
                 Toggle("Parked", isOn: $model.isParked)
+                Toggle("Driving sound effects", isOn: $model.drivingSounds)
                 LabeledContent("Automatic sounds", value: model.automaticSoundStatus)
                 if let event = model.lastAutomaticEvent, let date = model.lastAutomaticEventAt {
                     LabeledContent("Last automatic sound", value: "\(event.title) • \(date.formatted(date: .omitted, time: .standard))")

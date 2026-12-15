@@ -61,8 +61,15 @@ private struct EngineRenderSettings: Sendable {
         var current = EngineRenderSettings()
         var phase = 0.0
         var smoothedRPM = 0.0
+        var smoothedLoad = 0.0
+        var pulseTail = 0.0
+        var exhaust = 0.0
+        var exhaustDC = 0.0
+        var noise = 0.0
+        var randomState: UInt32 = 0x932C_0101
+        let pulseDecay = exp(-1 / (sampleRate * 0.009))
+        let dcFilter = 1 - exp(-2 * Double.pi * 22 / sampleRate)
         return AVAudioSourceNode(format: format) { isSilence, _, frameCount, audioBufferList in
-            // Keep the previous settings when an update is in progress on the main actor.
             if let latest = settings.withLockIfAvailable({ $0 }) {
                 current = latest
             }
@@ -71,20 +78,46 @@ private struct EngineRenderSettings: Sendable {
             let silent = current.rpm <= 0 || (current.validUntil.map { ContinuousClock.now >= $0 } ?? false)
             isSilence.pointee = ObjCBool(silent)
             let smoothing = 1 - exp(-Double(frameCount) / (sampleRate * 0.12))
-            smoothedRPM += (current.rpm - smoothedRPM) * smoothing
-            // Each cylinder in a four-stroke engine fires once per two crank revolutions.
-            let firingHz = smoothedRPM / 60 * Double(current.profile.cylinders) / 2 * current.profile.pitchScale
-            let phaseIncrement = 2 * Double.pi * firingHz / sampleRate
-            let envelope = min(0.32, max(0, current.load / 100 * 0.24 + 0.035))
+            smoothedRPM += ((silent ? 0 : current.rpm) - smoothedRPM) * smoothing
+            smoothedLoad += (min(1, max(0, current.load / 100)) - smoothedLoad) * smoothing
+
+            // One firing cycle per two crank revolutions. Phase is measured in cylinder firing slots.
+            let firingOrder = current.profile.firingOrder
+            let slotCount = Double(firingOrder.count)
+            let phaseIncrement = smoothedRPM / 120 * slotCount * current.profile.pitchScale / sampleRate
+            let exhaustFilter = 1 - exp(-2 * Double.pi * (140 + 760 * smoothedLoad) / sampleRate)
+            let loudness = 0.14 + 0.32 * smoothedLoad
 
             for frame in 0..<Int(frameCount) {
                 var sample: Float = 0
                 if !silent {
+                    if phase >= slotCount { phase = 0 }
+                    let oldSlot = Int(phase)
                     phase += phaseIncrement
-                    let harmonic = current.profile.harmonicMix.enumerated().reduce(0.0) { sum, partial in
-                        sum + sin(phase * Double(partial.offset + 1)) * partial.element
+                    if phase >= slotCount { phase -= slotCount }
+                    let slot = Int(phase)
+                    if slot != oldSlot || (slot == 0 && phase < phaseIncrement) {
+                        randomState = randomState &* 1_664_525 &+ 1_013_904_223
+                        let variation = Double(randomState >> 16) / 65_535
+                        let cylinder = firingOrder[slot]
+                        let bankWeight = cylinder.isMultiple(of: 2) ? 0.87 : 1.0
+                        pulseTail += bankWeight * (0.83 + variation * 0.30)
                     }
-                    sample = Float(tanh(harmonic * envelope))
+
+                    // Exhaust resonance rounds off each combustion pulse. Removing DC keeps the tone centered.
+                    pulseTail *= pulseDecay
+                    exhaust += (pulseTail - exhaust) * exhaustFilter
+                    exhaustDC += (exhaust - exhaustDC) * dcFilter
+                    let angle = phase * 2 * Double.pi
+                    let resonances = current.profile.harmonicMix.enumerated().reduce(0.0) { sum, harmonic in
+                        sum + sin(angle * Double(harmonic.offset + 1)) * harmonic.element
+                    }
+
+                    randomState = randomState &* 1_664_525 &+ 1_013_904_223
+                    let turbulence = Double(randomState >> 16) / 32_768 - 1
+                    noise += (turbulence - noise) * 0.12
+                    let tone = exhaust - exhaustDC + resonances * 0.16
+                    sample = Float(tanh((tone + noise * (0.04 + smoothedLoad * 0.10)) * loudness))
                 }
                 for buffer in buffers {
                     buffer.mData?.assumingMemoryBound(to: Float.self)[frame] = sample
@@ -128,10 +161,22 @@ private struct EngineRenderSettings: Sendable {
         return true
     }
 
+    private static func bundledClip(for name: String) -> URL? {
+        let filename: String
+        switch name {
+        case "Goofy Startup": filename = "Ignition"
+        case "Cartoon Whoosh": filename = "Acceleration"
+        case "Tire Squeal": filename = "TireSqueal"
+        default: return nil
+        }
+        return Bundle.main.url(forResource: filename, withExtension: "m4a", subdirectory: "SoundClips")
+    }
+
     private func play(soundName: String, importedURL: URL?, volume: Double, pitchSemitones: Double) -> TimeInterval? {
         guard volume > 0, ensurePlayback() else { return nil }
         stopSounds()
-        if let importedURL, let player = try? AVAudioPlayer(contentsOf: importedURL) {
+        let clip = importedURL ?? Self.bundledClip(for: soundName)
+        if let clip, let player = try? AVAudioPlayer(contentsOf: clip) {
             importedPlayer = player
             player.volume = Float(min(max(volume, 0), 1))
             player.enableRate = true

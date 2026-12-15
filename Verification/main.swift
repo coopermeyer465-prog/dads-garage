@@ -97,4 +97,14 @@ try require(TroubleCode("P0455")?.interpretation?.title == "Large fuel vapor lea
 try require(TroubleCode("P1999")?.interpretation == nil && TroubleCode("P1999")?.system == "Powertrain",
             "unmapped codes keep their system and exact identifier")
 try require(TroubleCode("P030") == nil && TroubleCode("P03GG") == nil, "reject malformed code input")
+var drivingDetector = EventDetector()
+_ = drivingDetector.detect(current: beforeBrake, rules: [brakeRule], now: start, parkedOrSimulation: false)
+try require(drivingDetector.detect(current: afterBrake, rules: [brakeRule], now: start.addingTimeInterval(0.5),
+                                  parkedOrSimulation: false).isEmpty, "driving sounds require opt-in")
+drivingDetector.reset()
+_ = drivingDetector.detect(current: beforeBrake, rules: [brakeRule], now: start,
+                           parkedOrSimulation: false, allowDrivingEffects: true)
+try require(drivingDetector.detect(current: afterBrake, rules: [brakeRule], now: start.addingTimeInterval(0.5),
+                                  parkedOrSimulation: false, allowDrivingEffects: true).first?.id == brakeRule.id,
+            "opted-in braking effects use the measured speed change")
 print("Core verification passed: parser, multi-controller PID discovery and live polling, DTCs, physics, stale-data safety, and hard-deceleration events")

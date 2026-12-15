@@ -5,17 +5,30 @@ import Observation
     var snapshot = VehicleSnapshot(isSimulated: false)
     private(set) var connectionState: OBDCentral.State = .idle
     var history: [SensorID: [SensorReading]] = [:]
-    var darkMode = true
-    var masterMute = false
+    var darkMode = UserDefaults.standard.object(forKey: "garageDarkMode") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(darkMode, forKey: "garageDarkMode") }
+    }
+    var masterMute = UserDefaults.standard.bool(forKey: "garageMasterMute") {
+        didSet { UserDefaults.standard.set(masterMute, forKey: "garageMasterMute") }
+    }
     var engineToneEnabled = UserDefaults.standard.object(forKey: "garageEngineToneEnabled") as? Bool ?? true {
         didSet { UserDefaults.standard.set(engineToneEnabled, forKey: "garageEngineToneEnabled") }
     }
     private(set) var automaticSoundStatus = "Waiting for adapter"
     private(set) var codeScan: OBDCentral.CodeScan = .idle
     private var wasMuted = false
-    var isParked = true
+    var isParked = UserDefaults.standard.object(forKey: "garageParked") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(isParked, forKey: "garageParked") }
+    }
+    var drivingSounds = UserDefaults.standard.bool(forKey: "garageDrivingSounds") {
+        didSet { UserDefaults.standard.set(drivingSounds, forKey: "garageDrivingSounds") }
+    }
     var selectedTab = 0
-    var selectedEngineProfile = EngineProfile.twoUZFE
+    var selectedEngineProfile = EngineProfile.profiles.first {
+        $0.id == UserDefaults.standard.string(forKey: "garageEngineProfile")
+    } ?? .twoUZFE {
+        didSet { UserDefaults.standard.set(selectedEngineProfile.id, forKey: "garageEngineProfile") }
+    }
     var importedSounds: [ImportedSound] = ImportedSound.loadAll()
     var lastAutomaticEvent: VehicleEvent?
     var lastAutomaticEventAt: Date?
@@ -36,8 +49,8 @@ import Observation
             EventRule(event: .engineStarted, threshold: 1, assignedSound: "Goofy Startup"),
             EventRule(event: .engineStopped, threshold: 1, assignedSound: "Comical Shutdown"),
             EventRule(event: .revving, threshold: 1_200, cooldown: 3, assignedSound: "Tiny Race Car"),
-            EventRule(event: .acceleration, threshold: 8, cooldown: 4, assignedSound: "Cartoon Whoosh"),
-            EventRule(event: .deceleration, threshold: 12, cooldown: 6, assignedSound: "Tire Squeal"),
+            EventRule(event: .acceleration, threshold: 12, cooldown: 6, assignedSound: "Cartoon Whoosh"),
+            EventRule(event: .deceleration, threshold: 15, cooldown: 6, assignedSound: "Tire Squeal"),
             EventRule(event: .speedCrossing, threshold: 40, cooldown: 15, assignedSound: "Turbo Whistle"),
             EventRule(event: .throttleChange, threshold: 40, cooldown: 3, assignedSound: "Gear Change"),
             EventRule(event: .extendedIdle, threshold: 20, cooldown: 30, assignedSound: "Cartoon Feet")
@@ -79,24 +92,25 @@ import Observation
     private func updateAudio(for snapshot: VehicleSnapshot, connection: OBDCentral.State, now: Date) {
         let rpm = snapshot.readings[.rpm]
         let speed = snapshot.readings[.speed]
+        let speedFresh = speed?.isFresh(at: now) == true
+        let parked = isParked && speedFresh && speed?.value == 0
+        let drivingEffectsAvailable = drivingSounds && speedFresh
         let blocked: String?
         if masterMute {
             blocked = "Muted"
         } else if connection != .connected {
             blocked = "Waiting for adapter"
-        } else if !isParked {
-            blocked = "Turn on Parked to play live sounds"
-        } else if speed?.isFresh(at: now) != true {
+        } else if !speedFresh {
             blocked = "Waiting for vehicle speed"
-        } else if speed?.value != 0 {
-            blocked = "Paused while vehicle is moving"
-        } else if rpm?.isFresh(at: now) != true {
+        } else if !parked && !drivingEffectsAvailable {
+            blocked = speed?.value == 0 ? "Turn on Parked to play live sounds" : "Paused while vehicle is moving"
+        } else if parked && rpm?.isFresh(at: now) != true && !drivingSounds {
             blocked = "Waiting for engine RPM"
         } else {
             blocked = nil
         }
 
-        let status = blocked ?? "Ready while parked"
+        let status = blocked ?? (parked ? "Ready while parked" : "Driving effects enabled")
         if status != automaticSoundStatus { automaticSoundStatus = status }
         if masterMute && !wasMuted { audio.stopSounds() }
         wasMuted = masterMute
@@ -116,10 +130,14 @@ import Observation
         } else {
             validUntil = nil
         }
-        audio.update(rpm: engineToneEnabled ? rpm?.value ?? 0 : 0, load: load?.isFresh(at: now) == true ? load?.value ?? 0 : 0,
+        let playEngine = engineToneEnabled && parked && rpm?.isFresh(at: now) == true
+        audio.update(rpm: playEngine ? rpm?.value ?? 0 : 0, load: load?.isFresh(at: now) == true ? load?.value ?? 0 : 0,
                      profile: selectedEngineProfile, validUntil: validUntil)
-        let triggered = eventDetector.detect(current: snapshot, rules: eventRules, now: now, parkedOrSimulation: true)
-        if let rule = triggered.first, playAutomatically(rule) {
+
+        let canPlayParkedRules = parked && rpm?.isFresh(at: now) == true
+        let triggered = eventDetector.detect(current: snapshot, rules: eventRules, now: now,
+                                             parkedOrSimulation: canPlayParkedRules, allowDrivingEffects: drivingSounds)
+        if let rule = triggered.first, playAutomatically(rule, moving: !parked || (drivingSounds && (rule.event == .acceleration || rule.event == .deceleration))) {
             lastAutomaticEvent = rule.event
             lastAutomaticEventAt = now
         }
@@ -158,10 +176,11 @@ import Observation
         audio.preview(soundName: rule.assignedSound, importedURL: imported, volume: rule.volume, pitchSemitones: rule.pitch)
     }
 
-    private func playAutomatically(_ rule: EventRule) -> Bool {
+    private func playAutomatically(_ rule: EventRule, moving: Bool) -> Bool {
         guard !rule.assignedSound.isEmpty else { return false }
         let imported = importedSounds.first(where: { $0.name == rule.assignedSound })?.url
-        return audio.playEvent(soundName: rule.assignedSound, importedURL: imported, volume: rule.volume, pitchSemitones: rule.pitch)
+        let volume = moving ? min(rule.volume, 0.35) : rule.volume
+        return audio.playEvent(soundName: rule.assignedSound, importedURL: imported, volume: volume, pitchSemitones: rule.pitch)
     }
 }
 

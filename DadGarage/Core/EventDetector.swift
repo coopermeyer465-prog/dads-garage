@@ -22,9 +22,9 @@ public struct EventDetector: Sendable {
     private var idleBeganAt: Date?
     public init() {}
     public mutating func reset() { previous = nil; lastFired.removeAll(); idleBeganAt = nil }
-    public mutating func detect(current: VehicleSnapshot, rules: [EventRule], now: Date = .now, parkedOrSimulation: Bool) -> [EventRule] {
+    public mutating func detect(current: VehicleSnapshot, rules: [EventRule], now: Date = .now, parkedOrSimulation: Bool, allowDrivingEffects: Bool = false) -> [EventRule] {
         defer { previous = current }
-        guard parkedOrSimulation, now.timeIntervalSince(current.timestamp) <= 3, let old = previous else {
+        guard parkedOrSimulation || allowDrivingEffects, now.timeIntervalSince(current.timestamp) <= 3, let old = previous else {
             idleBeganAt = nil
             return []
         }
@@ -46,7 +46,9 @@ public struct EventDetector: Sendable {
         let isIdling = current.engineRunning && speed < 1 && rpm > 0 && rpm < 1_200
         if isIdling { idleBeganAt = idleBeganAt ?? now } else { idleBeganAt = nil }
         return rules.compactMap { rule in
-            guard rule.enabled, !rule.assignedSound.isEmpty, now.timeIntervalSince(lastFired[rule.id] ?? .distantPast) >= rule.cooldown else { return nil }
+            let drivingRule = rule.event == .acceleration || rule.event == .deceleration
+            guard parkedOrSimulation || (allowDrivingEffects && drivingRule),
+                  rule.enabled, !rule.assignedSound.isEmpty, now.timeIntervalSince(lastFired[rule.id] ?? .distantPast) >= rule.cooldown else { return nil }
             let fires: Bool = switch rule.event {
             case .engineStarted: engineTransitionObserved && !old.engineRunning && current.engineRunning
             case .engineStopped: engineTransitionObserved && old.engineRunning && !current.engineRunning
