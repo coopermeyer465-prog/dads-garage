@@ -18,13 +18,33 @@ import Foundation
         case setup(String)
         case support(UInt8)
         case reading(UInt8)
+        case protocolNumber
+        case storedCodes
 
         var command: String {
             switch self {
             case .setup(let command): return command
+            case .protocolNumber: return "ATDPN"
+            case .storedCodes: return "03"
             case .support(let pid), .reading(let pid): return String(format: "01%02X", Int(pid))
             }
         }
+    }
+
+    enum CodeScan: Equatable {
+        case idle, reading, results([String]), noResponse
+    }
+
+    private(set) var codeScan: CodeScan = .idle
+    private var readProtocolNumber = false
+    private var isCAN: Bool?
+    private var scanCodesRequested = false
+    private var autoScanRequested = false
+
+    func scanStoredCodes() {
+        guard state == .connected, codeScan != .reading else { return }
+        scanCodesRequested = true
+        codeScan = .reading
     }
 
     var latest: VehicleSnapshot { poller.snapshot }
@@ -195,6 +215,12 @@ import Foundation
         } else if let pid = poller.discoveryPID {
             state = .discovering
             request = .support(pid)
+        } else if readProtocolNumber {
+            request = .protocolNumber
+            readProtocolNumber = false
+        } else if scanCodesRequested {
+            scanCodesRequested = false
+            request = .storedCodes
         } else if let pid = poller.nextReading() {
             request = .reading(pid)
         } else {
@@ -250,10 +276,36 @@ import Foundation
             attempts = 0
             if poller.discoveryPID == nil {
                 state = .connected
+                readProtocolNumber = true
                 UserDefaults.standard.set(peripheral.identifier.uuidString, forKey: rememberedKey)
+            }
+        case .protocolNumber:
+            let value = response.split(whereSeparator: \.isWhitespace).last?.uppercased()
+            if let value {
+                let protocolID = value.count == 2 && value.hasPrefix("A") ? String(value.dropFirst()) : value
+                if let number = UInt8(protocolID, radix: 16), number != 0 {
+                    isCAN = (6...9).contains(number)
+                }
+            }
+        case .storedCodes:
+            if let codes = try? OBDParser.diagnosticCodes(response, expectedMode: 3, isCAN: isCAN) {
+                codeScan = .results(codes)
+            } else if response.uppercased().contains("NO DATA"),
+                      let monitorReplies = poller.snapshot.rawPIDReplies[1],
+                      monitorReplies.allSatisfy({ $0.first == 0 }) {
+                codeScan = .results([])
+            } else {
+                codeScan = .noResponse
             }
         case .reading(let pid):
             poller.receiveReading(response, for: pid)
+            if pid == 1, poller.snapshot.checkEngineLightReported {
+                if !poller.snapshot.checkEngineLight { autoScanRequested = false }
+                if poller.snapshot.checkEngineLight && !autoScanRequested {
+                    autoScanRequested = true
+                    if codeScan != .reading { scanStoredCodes() }
+                }
+            }
             onReading?(poller.snapshot)
         }
         schedule(after: .milliseconds(120)) { $0.sendNext() }
@@ -291,5 +343,10 @@ import Foundation
         setupCommands.removeAll()
         poller = Mode01Poller()
         attempts = 0
+        codeScan = .idle
+        isCAN = nil
+        readProtocolNumber = false
+        scanCodesRequested = false
+        autoScanRequested = false
     }
 }

@@ -42,6 +42,13 @@ try require(!partial.receiveSupport("NO DATA", for: 0x20, now: discoveryTime), "
 partial.finishDiscovery()
 try require(!partial.snapshot.discoveryComplete && partial.nextReading(now: discoveryTime) != nil, "partial discovery keeps confirmed PIDs")
 try require(OBDParser.diagnosticCodes("43 01 33 00 00 >", expectedMode: 3) == ["P0133"], "DTC decoding")
+try require(OBDParser.diagnosticCodes("43 01 71 00 00\r43 03 01 00 00\r>", expectedMode: 3, isCAN: false)
+            == ["P0171", "P0301"], "legacy stored codes from separate controllers")
+try require(OBDParser.diagnosticCodes("43 02 01 71 03 01 00\r43 01 03 01\r>", expectedMode: 3, isCAN: true)
+            == ["P0171", "P0301"], "CAN counts, padding, and duplicate codes")
+try require(OBDParser.diagnosticCodes("00B\r0: 43 04 01 71 03 01\r1: 04 20 04 30\r>", expectedMode: 3, isCAN: true)
+            == ["P0171", "P0301", "P0420", "P0430"], "multi-frame CAN stored codes")
+try require(OBDParser.diagnosticCodes("43 00", expectedMode: 3, isCAN: true).isEmpty, "zero-code CAN reply")
 try require(TripCSV.kineticEnergyJoules(massKilograms: 1000, speedKilometersPerHour: 36) == 50_000, "kinetic energy")
 var detector = EventDetector(); let rules = [EventRule(event: .engineStarted, threshold: 1)]
 _ = detector.detect(current: .init(engineRunning: false, isSimulated: true), rules: rules, parkedOrSimulation: true)

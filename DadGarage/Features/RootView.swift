@@ -29,13 +29,7 @@ struct DashboardView: View {
     var body: some View {
         ScrollView {
             VStack(spacing: 16) {
-                if model.demoMode {
-                    Label("SIMULATION — no vehicle data", systemImage: "testtube.2")
-                        .font(.caption.bold())
-                        .foregroundStyle(.purple)
-                } else {
-                    Text(model.connectionState.rawValue).font(.subheadline).foregroundStyle(.secondary)
-                }
+                Text(model.connectionState.rawValue).font(.subheadline).foregroundStyle(.secondary)
 
                 if model.snapshot.readings[.rpm] != nil || model.snapshot.readings[.speed] != nil {
                     HStack(spacing: 16) {
@@ -47,7 +41,7 @@ struct DashboardView: View {
                 LazyVStack(spacing: 8) {
                     ForEach(SensorID.allCases.filter { $0 != .rpm && $0 != .speed }, id: \.self) { id in
                         if let reading = model.snapshot.readings[id] {
-                            let pid = model.demoMode ? nil : StandardPIDs.definitions.first { $0.id == id }?.pid
+                            let pid = StandardPIDs.definitions.first { $0.id == id }?.pid
                             dashboardRow(id.title, value: reading.formattedValue) {
                                 SensorDetailView(id: id, pid: pid)
                             }
@@ -63,7 +57,7 @@ struct DashboardView: View {
                     }
                 }
 
-                NavigationLink(model.demoMode ? "Browse demo sensors" : "Browse supported OBD-II parameters",
+                NavigationLink("Browse supported OBD-II parameters",
                                destination: SensorExplorerView())
                     .buttonStyle(.borderedProminent)
                     .tint(.orange)
@@ -130,11 +124,7 @@ struct SensorExplorerView: View {
 
     var body: some View {
         Group {
-            if model.demoMode {
-                List(SensorID.allCases.filter { model.snapshot.readings[$0] != nil }, id: \.self) { id in
-                    sensorLink(id, pid: nil)
-                }
-            } else if model.snapshot.supportedPIDs.isEmpty {
+            if model.snapshot.supportedPIDs.isEmpty {
                 ContentUnavailableView(model.connectionState.rawValue, systemImage: "sensor")
             } else {
                 List {
@@ -241,26 +231,152 @@ struct DiagnosticsView: View {
     var body: some View {
         List {
             Section("Status") {
-                let isReported = model.demoMode || model.snapshot.checkEngineLightReported
-                let light = isReported ? (model.snapshot.checkEngineLight ? "On" : "Off") : "Unavailable"
+                let light = model.snapshot.checkEngineLightReported
+                    ? (model.snapshot.checkEngineLight ? "On" : "Off") : "Unavailable"
                 LabeledContent("Check engine light", value: light)
-                LabeledContent("Connection", value: model.demoMode ? "Simulation" : model.connectionState.rawValue)
+                LabeledContent("Connection", value: model.connectionState.rawValue)
             }
-            Section("Diagnostic data") {
-                NavigationLink("Browse supported OBD-II parameters", destination: SensorExplorerView())
-                Text("Stored trouble codes are unavailable in this build.")
-                    .foregroundStyle(.secondary)
+
+            Section("Stored trouble codes") {
+                Button("Read stored codes", systemImage: "arrow.clockwise") {
+                    model.bluetooth.scanStoredCodes()
+                }
+                .disabled(model.connectionState != .connected || model.codeScan == .reading)
+
+                switch model.codeScan {
+                case .idle:
+                    if model.connectionState != .connected {
+                        Text("Connect to the truck to read its codes.").foregroundStyle(.secondary)
+                    }
+                case .reading:
+                    ProgressView("Reading stored codes")
+                case .results(let codes):
+                    if codes.isEmpty { Text("No stored codes reported") }
+                    ForEach(codes, id: \.self) { code in
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(code).font(.headline.monospaced())
+                            if let label = description(for: code) {
+                                Text(label).font(.subheadline).foregroundStyle(.secondary)
+                            }
+                        }
+                        .textSelection(.enabled)
+                    }
+                case .noResponse:
+                    Text("The truck didn’t return stored codes. Check that the ignition is on and try again.")
+                        .foregroundStyle(.secondary)
+                }
             }
         }
         .navigationTitle("Diagnostics")
+    }
+
+    private func description(for code: String) -> String? {
+        if code.hasPrefix("P03"), let cylinder = Int(code.suffix(2)), (1...12).contains(cylinder) {
+            return "Cylinder \(cylinder) misfire detected"
+        }
+        return switch code {
+        case "P0133": "Oxygen sensor slow response, bank 1 sensor 1"
+        case "P0171": "Fuel system too lean, bank 1"
+        case "P0174": "Fuel system too lean, bank 2"
+        case "P0300": "Random or multiple cylinder misfire detected"
+        case "P0420": "Catalyst efficiency below threshold, bank 1"
+        case "P0430": "Catalyst efficiency below threshold, bank 2"
+        default: nil
+        }
     }
 }
 
 struct SoundsView: View {
     @Environment(AppModel.self) private var model
     @State private var showingImporter = false
-    @State private var importError: String?
-    var body: some View { @Bindable var model = model; Form { Section("Safety gate") { Toggle("Master mute", isOn: $model.masterMute); Toggle("Parked", isOn: $model.isParked); LabeledContent("Automatic sounds", value: model.automaticSoundStatus); if let event = model.lastAutomaticEvent, let date = model.lastAutomaticEventAt { LabeledContent("Last automatic sound", value: "\(event.title) • \(date.formatted(date: .omitted, time: .standard))") } }; Section("Virtual engine test bench") { Picker("Engine", selection: $model.selectedEngineProfile) { ForEach(EngineProfile.profiles) { Text($0.name).tag($0) } }; Toggle("Engine running", isOn: Binding(get: { model.simulation.latest.engineRunning }, set: { model.simulation.setEngine(running: $0) })); Slider(value: Binding(get: { model.simulation.targetRPM }, set: { model.simulation.targetRPM = $0 }), in: 0...6500, step: 50) { Text("RPM") }; LabeledContent("RPM", value: String(format: "%.0f", model.simulation.targetRPM)); Slider(value: Binding(get: { model.simulation.throttle }, set: { model.simulation.throttle = $0 }), in: 0...100) { Text("Load") }; Slider(value: Binding(get: { model.simulation.targetSpeed }, set: { model.simulation.targetSpeed = $0 }), in: 0...160, step: 5) { Text("Speed") }; LabeledContent("Target speed", value: String(format: "%.0f km/h", model.simulation.targetSpeed)); WaveformView(rpm: model.snapshot.readings[.rpm]?.value ?? 0, cylinders: model.selectedEngineProfile.cylinders); LabeledContent("Audio output", value: model.audio.outputName); RoutePicker().frame(height: 44) }; Section("Personal sounds") { Button("Import WAV, MP3, M4A, or AIFF", systemImage: "square.and.arrow.down") { showingImporter = true }; if let importError { Text(importError).font(.caption).foregroundStyle(.red) }; ForEach(model.importedSounds) { Label($0.name, systemImage: "waveform") } }; Section("Event mappings") { ForEach($model.eventRules) { $rule in DisclosureGroup { Picker("Assigned sound", selection: $rule.assignedSound) { ForEach(model.availableSoundNames, id: \.self) { Text($0).tag($0) } }; LabeledContent(rule.event.thresholdLabel, value: String(format: "%.0f %@", rule.threshold, rule.event.thresholdUnit)); Slider(value: $rule.threshold, in: rule.event.thresholdRange); LabeledContent("Volume", value: String(format: "%.0f%%", rule.volume * 100)); Slider(value: $rule.volume, in: 0...1); LabeledContent("Pitch", value: String(format: "%+.0f semitones", rule.pitch)); Slider(value: $rule.pitch, in: -12...12, step: 1); LabeledContent("Cooldown", value: String(format: "%.0fs", rule.cooldown)); Slider(value: $rule.cooldown, in: 0...60, step: 1); Button("Preview", systemImage: "play.fill") { model.preview(rule) }.disabled(model.masterMute) } label: { Toggle(isOn: $rule.enabled) { VStack(alignment: .leading) { Text(rule.event.title); Text(rule.assignedSound).font(.caption).foregroundStyle(.secondary) } } } } } }.navigationTitle("Sounds").fileImporter(isPresented: $showingImporter, allowedContentTypes: [.wav, .mp3, .mpeg4Audio, .aiff, .audio], allowsMultipleSelection: true) { result in do { for url in try result.get() { try model.importSound(from: url) }; importError = nil } catch { importError = error.localizedDescription } } }
+    @State private var soundError: String?
+
+    var body: some View {
+        @Bindable var model = model
+        Form {
+            Section("Playback") {
+                Toggle("Master mute", isOn: $model.masterMute)
+                Toggle("Parked", isOn: $model.isParked)
+                LabeledContent("Automatic sounds", value: model.automaticSoundStatus)
+                if let event = model.lastAutomaticEvent, let date = model.lastAutomaticEventAt {
+                    LabeledContent("Last automatic sound", value: "\(event.title) • \(date.formatted(date: .omitted, time: .standard))")
+                }
+            }
+
+            Section("Engine sound") {
+                Toggle("Engine tone", isOn: $model.engineToneEnabled)
+                if model.engineToneEnabled {
+                    Picker("Engine", selection: $model.selectedEngineProfile) {
+                        ForEach(EngineProfile.profiles) { Text($0.name).tag($0) }
+                    }
+                    WaveformView(rpm: model.snapshot.readings[.rpm]?.value ?? 0,
+                                 cylinders: model.selectedEngineProfile.cylinders)
+                }
+                LabeledContent("Audio output", value: model.audio.outputName)
+                RoutePicker().frame(height: 44)
+            }
+
+            Section("Personal sounds") {
+                Button("Import WAV, MP3, M4A, or AIFF", systemImage: "square.and.arrow.down") {
+                    showingImporter = true
+                }
+                if let soundError { Text(soundError).font(.caption).foregroundStyle(.red) }
+                ForEach(model.importedSounds) { sound in
+                    Label(sound.name, systemImage: "waveform")
+                        .swipeActions {
+                            Button("Delete", systemImage: "trash", role: .destructive) {
+                                do {
+                                    try model.removeSound(sound)
+                                    soundError = nil
+                                } catch {
+                                    soundError = error.localizedDescription
+                                }
+                            }
+                        }
+                }
+            }
+
+            Section("Event mappings") {
+                ForEach($model.eventRules) { $rule in
+                    DisclosureGroup {
+                        Picker("Assigned sound", selection: $rule.assignedSound) {
+                            Text("None").tag("")
+                            ForEach(model.availableSoundNames, id: \.self) { Text($0).tag($0) }
+                        }
+                        LabeledContent(rule.event.thresholdLabel, value: String(format: "%.0f %@", rule.threshold, rule.event.thresholdUnit))
+                        Slider(value: $rule.threshold, in: rule.event.thresholdRange)
+                        LabeledContent("Volume", value: String(format: "%.0f%%", rule.volume * 100))
+                        Slider(value: $rule.volume, in: 0...1)
+                        LabeledContent("Pitch", value: String(format: "%+.0f semitones", rule.pitch))
+                        Slider(value: $rule.pitch, in: -12...12, step: 1)
+                        LabeledContent("Cooldown", value: String(format: "%.0fs", rule.cooldown))
+                        Slider(value: $rule.cooldown, in: 0...60, step: 1)
+                        Button("Preview", systemImage: "play.fill") { model.preview(rule) }
+                            .disabled(model.masterMute || rule.assignedSound.isEmpty)
+                    } label: {
+                        Toggle(isOn: $rule.enabled) {
+                            VStack(alignment: .leading) {
+                                Text(rule.event.title)
+                                Text(rule.assignedSound.isEmpty ? "No sound" : rule.assignedSound)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        .navigationTitle("Sounds")
+        .fileImporter(isPresented: $showingImporter, allowedContentTypes: [.wav, .mp3, .mpeg4Audio, .aiff, .audio],
+                      allowsMultipleSelection: true) { result in
+            do {
+                for url in try result.get() { try model.importSound(from: url) }
+                soundError = nil
+            } catch {
+                soundError = error.localizedDescription
+            }
+        }
+    }
 }
 
 struct WaveformView: View { let rpm: Double; let cylinders: Int; var body: some View { Canvas { context, size in var path = Path(); let cycles = max(1, rpm / 600); for x in stride(from: 0.0, through: size.width, by: 2) { let y = size.height / 2 + sin(x / size.width * cycles * .pi * 2) * size.height * 0.32; x == 0 ? path.move(to: .init(x: x, y: y)) : path.addLine(to: .init(x: x, y: y)) }; context.stroke(path, with: .color(.orange), lineWidth: 2) }.frame(height: 90).background(.black.opacity(0.8), in: RoundedRectangle(cornerRadius: 10)).accessibilityLabel("Synthesized engine waveform") } }
@@ -273,7 +389,7 @@ struct PhysicsView: View {
 
 struct GarageView: View {
     @Environment(AppModel.self) private var model
-    var body: some View { @Bindable var model = model; Form { Section("Default vehicle") { Text("2001–2002 Toyota Tundra").font(.headline); LabeledContent("Engine", value: "4.7L 2UZ-FE V8"); LabeledContent("Protocol", value: "ISO 9141-2 / auto-detect"); LabeledContent("Mass", value: "2,130 kg (editable)") }; Section("Data source") { Toggle("Demo mode", isOn: $model.demoMode); if !model.demoMode { Button("Find OBD adapter") { model.bluetooth.scan() }; Text(model.connectionState.rawValue).foregroundStyle(.secondary) } }; Section("Appearance") { Toggle("Dark graphite theme", isOn: $model.darkMode) }; Section { Text("Built for Dad.").font(.headline).frame(maxWidth: .infinity) } }.navigationTitle("Garage") }
+    var body: some View { @Bindable var model = model; Form { Section("Default vehicle") { Text("2001–2002 Toyota Tundra").font(.headline); LabeledContent("Engine", value: "4.7L 2UZ-FE V8"); LabeledContent("Protocol", value: "ISO 9141-2 / auto-detect"); LabeledContent("Mass", value: "2,130 kg (editable)") }; Section("OBD adapter") { Button("Find OBD adapter") { model.bluetooth.scan() }; if model.connectionState == .connected { Button("Disconnect") { Task { await model.bluetooth.stop() } } }; Text(model.connectionState.rawValue).foregroundStyle(.secondary) }; Section("Appearance") { Toggle("Dark graphite theme", isOn: $model.darkMode) }; Section { Text("Built for Dad.").font(.headline).frame(maxWidth: .infinity) } }.navigationTitle("Garage") }
 }
 
 extension SensorID { var title: String { rawValue.replacingOccurrences(of: "([a-z])([A-Z])", with: "$1 $2", options: .regularExpression).capitalized } }

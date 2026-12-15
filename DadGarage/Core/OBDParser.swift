@@ -22,7 +22,7 @@ public enum OBDParser {
         return try definition.decode(Array(payload.prefix(definition.bytes)))
     }
 
-    public static func payloads(in response: String, mode: UInt8, pid: UInt8) throws -> [[UInt8]] {
+    public static func payloads(in response: String, mode: UInt8, pid: UInt8?) throws -> [[UInt8]] {
         let service = mode + 0x40
         let sourceLines = response.uppercased().replacingOccurrences(of: "SEARCHING...", with: "")
             .split(whereSeparator: { $0 == "\r" || $0 == "\n" || $0 == ">" })
@@ -76,10 +76,13 @@ public enum OBDParser {
             }
             guard valid, !bytes.isEmpty else { continue }
             let headerOffset = bytes[0] <= 0x0F ? 1 : 0
-            if bytes.count >= headerOffset + 2, bytes[headerOffset] == service {
-                waitingForPayload = bytes[headerOffset + 1] == pid && bytes.count == headerOffset + 2
-                if bytes[headerOffset + 1] == pid && !waitingForPayload {
-                    replies.append(Array(bytes.dropFirst(headerOffset + 2)))
+            let headerSize = pid == nil ? 1 : 2
+            let dataStart = headerOffset + headerSize
+            if bytes.count >= dataStart, bytes[headerOffset] == service {
+                let matches = pid.map { bytes[headerOffset + 1] == $0 } ?? true
+                waitingForPayload = matches && bytes.count == dataStart
+                if matches && !waitingForPayload {
+                    replies.append(Array(bytes.dropFirst(dataStart)))
                 }
             } else if waitingForPayload {
                 replies.append(bytes)
@@ -103,17 +106,29 @@ public enum OBDParser {
         })
     }
 
-    public static func diagnosticCodes(_ response: String, expectedMode: UInt8) throws -> [String] {
-        let bytes = try hexBytes(from: response)
-        guard let i = bytes.firstIndex(of: expectedMode + 0x40) else { throw PIDError.mismatchedPID }
-        let payload = Array(bytes.dropFirst(i + 1))
+    public static func diagnosticCodes(_ response: String, expectedMode: UInt8, isCAN: Bool? = nil) throws -> [String] {
+        let replies = try payloads(in: response, mode: expectedMode, pid: nil)
         let families = ["P", "C", "B", "U"]
-        return stride(from: 0, to: payload.count - 1, by: 2).compactMap { index in
-            let a = payload[index], b = payload[index + 1]
-            guard a != 0 || b != 0 else { return nil }
-            return "\(families[Int(a >> 6)])\((a >> 4) & 0x3)\(a & 0xF)\(b >> 4)\(b & 0xF)"
+        var codes = Set<String>()
+        for reply in replies {
+            let bytes: ArraySlice<UInt8>
+            if isCAN ?? !reply.count.isMultiple(of: 2) {
+                let length = Int(reply[0]) * 2
+                guard reply.count >= length + 1 else { throw PIDError.insufficientBytes }
+                bytes = reply.dropFirst().prefix(length)
+            } else {
+                guard reply.count.isMultiple(of: 2) else { throw PIDError.insufficientBytes }
+                bytes = reply[...]
+            }
+            for index in stride(from: bytes.startIndex, to: bytes.endIndex, by: 2) {
+                let a = bytes[index], b = bytes[index + 1]
+                guard a != 0 || b != 0 else { continue }
+                codes.insert("\(families[Int(a >> 6)])\((a >> 4) & 0x3)\(String(format: "%X%02X", Int(a & 0xF), Int(b)))")
+            }
         }
+        return codes.sorted()
     }
+
 }
 
 /// Discovers and polls read-only SAE J1979 service 01 parameters.

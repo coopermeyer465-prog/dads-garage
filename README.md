@@ -15,7 +15,6 @@ A native iOS 17+ read-only OBD-II dashboard and virtual engine lab, built as a b
 ### Implemented but not yet device-tested
 
 - Five-tab SwiftUI shell: Dashboard, Diagnostics, Sounds, Physics, and Garage
-- Full demo provider with engine, RPM, speed, throttle, temperature, voltage, load, and MIL controls
 - Sensor explorer with value, unit, source, quality, update rate, and history graph
 - Standard PID parsing/discovery, response validation, DTC decoding, and stale-data safety
 - CoreBluetooth adapter discovery, remembered adapter, reconnection, ELM327 setup, and live polling of advertised standard OBD-II parameters
@@ -28,7 +27,7 @@ A native iOS 17+ read-only OBD-II dashboard and virtual engine lab, built as a b
 
 ### Not yet complete
 
-- Full iOS build/test: this development Mac currently has Command Line Tools but not full Xcode
+- Physical iPhone testing uses the GitHub Actions test build with local sideloading
 - Physical Veepeak/Tundra connection and characteristic validation
 - Automatic playback is wired for engine start/stop, RPM rise, acceleration, hard deceleration, speed crossings, throttle changes, and extended idle
 - Real FFT frequency spectrum, recorded trip playback UI, SwiftData vehicle/trip persistence, VIN/readiness UI, and physical polling validation
@@ -42,7 +41,7 @@ The app labels data as measured, calculated, estimated, simulated, or unavailabl
 
 ## Live sensor coverage
 
-With the vehicle parked and ignition on, open **Garage** and turn off **Demo mode**. The app looks for a compatible BLE ELM327-style adapter. Open **Dashboard → Browse supported OBD-II parameters** to see the vehicle’s list.
+With the vehicle parked and ignition on, open the app to find the BLE ELM327-style adapter. The Dashboard shows available readings. Open **Browse supported OBD-II parameters** for the full vehicle-reported list, including entries awaiting data. Use **Diagnostics → Read stored codes** to request confirmed OBD-II trouble codes.
 
 The app follows the standard Mode 01 support pages reported by the vehicle and polls each advertised data PID. Known PIDs show a value and unit. Pages and data reported by multiple controllers are combined, and raw replies are available in the sensor details. A parameter with no current reply stays listed with its availability status.
 

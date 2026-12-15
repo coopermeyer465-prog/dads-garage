@@ -46,7 +46,7 @@ public struct EventDetector: Sendable {
         let isIdling = current.engineRunning && speed < 1 && rpm > 0 && rpm < 1_200
         if isIdling { idleBeganAt = idleBeganAt ?? now } else { idleBeganAt = nil }
         return rules.compactMap { rule in
-            guard rule.enabled, now.timeIntervalSince(lastFired[rule.id] ?? .distantPast) >= rule.cooldown else { return nil }
+            guard rule.enabled, !rule.assignedSound.isEmpty, now.timeIntervalSince(lastFired[rule.id] ?? .distantPast) >= rule.cooldown else { return nil }
             let fires: Bool = switch rule.event {
             case .engineStarted: engineTransitionObserved && !old.engineRunning && current.engineRunning
             case .engineStopped: engineTransitionObserved && old.engineRunning && !current.engineRunning
